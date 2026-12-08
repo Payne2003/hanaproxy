@@ -76,17 +76,29 @@ export class StorageService {
     return clean;
   }
 
+  private buildSupabaseHeaders(extra?: Record<string, string>): Record<string, string> {
+    const headers: Record<string, string> = {
+      apikey: this.supabaseKey,
+      'User-Agent': 'buyproxy-server/1.0',
+      ...(extra ?? {})
+    };
+    // New Supabase opaque sb_secret_ keys must ONLY be sent via apikey header;
+    // legacy JWT service_role keys also require Authorization: Bearer.
+    if (!this.supabaseKey.startsWith('sb_secret_')) {
+      headers.Authorization = `Bearer ${this.supabaseKey}`;
+    }
+    return headers;
+  }
+
   private async uploadToSupabase(objectPath: string, body: Buffer, contentType: string): Promise<string> {
     const key = this.assertSafeObjectKey(objectPath);
     const url = `${this.supabaseUrl}/storage/v1/object/${encodeURIComponent(this.supabaseBucket)}/${key}`;
     const resp = await fetch(url, {
       method: 'PUT',
-      headers: {
-        Authorization: `Bearer ${this.supabaseKey}`,
-        apikey: this.supabaseKey,
+      headers: this.buildSupabaseHeaders({
         'Content-Type': contentType,
         'x-upsert': 'true'
-      },
+      }),
       body: new Uint8Array(body)
     });
 
@@ -105,10 +117,7 @@ export class StorageService {
     const url = `${this.supabaseUrl}/storage/v1/object/${encodeURIComponent(this.supabaseBucket)}/${key}`;
     const resp = await fetch(url, {
       method: 'GET',
-      headers: {
-        Authorization: `Bearer ${this.supabaseKey}`,
-        apikey: this.supabaseKey
-      }
+      headers: this.buildSupabaseHeaders()
     });
     if (!resp.ok) {
       throw new InternalServerErrorException(`SUPABASE_STORAGE_READ_FAILED:${resp.status}`);
