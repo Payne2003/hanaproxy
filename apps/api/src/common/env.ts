@@ -63,7 +63,7 @@ export function loadConfig(): AppConfig {
     appName: process.env.APP_NAME || 'BuyProxy',
     appEnv,
     port: Number.parseInt(process.env.PORT || '4000', 10),
-    host: process.env.HOST || '0.0.0.0',
+    host: process.env.HOST || '::',
     appUrl: (process.env.APP_URL || 'http://localhost:3000').replace(/\/$/, ''),
     apiUrl: (process.env.API_URL || 'http://localhost:4000').replace(/\/$/, ''),
     databaseUrl:

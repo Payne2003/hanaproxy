@@ -47,7 +47,7 @@ Kiến trúc chuẩn cho **Railway + Supabase**:
 APP_NAME=HanaProxy
 APP_ENV=production
 PORT=4000
-HOST=0.0.0.0
+HOST=::
 COOKIE_SECURE=true
 
 APP_URL=https://<domain-web-cua-ban>
