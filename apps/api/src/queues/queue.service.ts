@@ -26,11 +26,11 @@ const MAX_QUEUE_BACKPRESSURE: Record<string, number> = {
 @Injectable()
 export class QueueService implements OnModuleDestroy {
   private readonly queues = new Map<string, Queue>();
-  private readonly connection: { url: string; maxRetriesPerRequest: null };
+  private readonly connection: { url: string; family: number; maxRetriesPerRequest: null };
 
   constructor() {
     const cfg = loadConfig();
-    this.connection = { url: cfg.redisUrl, maxRetriesPerRequest: null };
+    this.connection = { url: cfg.redisUrl, family: 0, maxRetriesPerRequest: null };
 
     for (const name of ALL_QUEUE_NAMES) {
       this.queues.set(

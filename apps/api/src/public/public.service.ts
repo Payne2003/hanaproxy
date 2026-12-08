@@ -109,7 +109,10 @@ export class PublicService {
     if (!qrFile) {
       throw new NotFoundException('PAYMENT_QR_NOT_CONFIGURED');
     }
-    const buffer = await fs.readFile(qrFile.fullPath);
+    const buffer =
+      qrFile.source === 'supabase'
+        ? await this.storage.readPrivateFile(qrFile.storedPath)
+        : await fs.readFile(qrFile.storedPath);
     return { buffer, mimeType: qrFile.mimeType };
   }
 

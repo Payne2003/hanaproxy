@@ -22,6 +22,9 @@ export interface AppConfig {
   superAdminBootstrapEmail: string;
   privateStorageDir: string;
   webPublicImagesDir: string;
+  supabaseUrl: string;
+  supabaseServiceRoleKey: string;
+  supabaseStorageBucket: string;
   bankName: string;
   bankAccountNumber: string;
   bankAccountHolder: string;
@@ -84,6 +87,9 @@ export function loadConfig(): AppConfig {
     webPublicImagesDir: path.resolve(
       process.env.WEB_PUBLIC_IMAGES_DIR || path.join(__dirname, '../../../web/public/images')
     ),
+    supabaseUrl: (process.env.SUPABASE_URL || '').trim().replace(/\/$/, ''),
+    supabaseServiceRoleKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+    supabaseStorageBucket: (process.env.SUPABASE_STORAGE_BUCKET || 'hanaproxy-private').trim(),
     bankName: process.env.BANK_NAME || '',
     bankAccountNumber: process.env.BANK_ACCOUNT_NUMBER || '',
     bankAccountHolder: process.env.BANK_ACCOUNT_HOLDER || '',

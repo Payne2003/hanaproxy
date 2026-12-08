@@ -1,6 +1,5 @@
 import { parseProxyLine } from '@hanaproxy/shared';
 import { ImportBatchStatus, OrderStatus, OutboxStatus, ProxyStatus } from '@prisma/client';
-import fs from 'node:fs';
 import readline from 'node:readline';
 import { AuditService } from '../common/audit.service';
 import { CryptoService } from '../common/crypto.service';
@@ -36,8 +35,7 @@ export class QueueProcessors {
     });
 
     try {
-      const fullPath = this.storage.resolveSafePath(batch.storedFilePath);
-      const stream = fs.createReadStream(fullPath, { encoding: 'utf8' });
+      const stream = await this.storage.openPrivateReadStream(batch.storedFilePath);
       const rl = readline.createInterface({ input: stream, crlfDelay: Infinity });
 
       let lineNumber = 0;

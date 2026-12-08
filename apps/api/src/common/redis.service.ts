@@ -15,6 +15,7 @@ export class RedisService implements OnModuleDestroy {
   constructor() {
     const cfg = loadConfig();
     this.client = new Redis(cfg.redisUrl, {
+      family: 0,
       maxRetriesPerRequest: null,
       enableReadyCheck: true,
       lazyConnect: false

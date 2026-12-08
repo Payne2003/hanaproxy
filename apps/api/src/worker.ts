@@ -22,7 +22,7 @@ async function startWorker() {
   const queues = new QueueService();
   const processors = new QueueProcessors(prisma, crypto, storage, redis, audit, queues);
 
-  const connection = { url: cfg.redisUrl, maxRetriesPerRequest: null };
+  const connection = { url: cfg.redisUrl, family: 0, maxRetriesPerRequest: null };
   const workers: Worker[] = [];
 
   const attachDeadLetterHandler = (worker: Worker, queueName: string) => {
