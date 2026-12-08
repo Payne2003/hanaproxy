@@ -172,7 +172,7 @@ function LoginInner() {
             <>
               <div>
                 <h1 className="h2" style={{ fontSize: '1.55rem' }}>
-                  Đăng nhập HanaProxy
+                  Đăng nhập BuyProxy
                 </h1>
                 <p className="text-muted text-sm" style={{ margin: '8px 0 0' }}>
                   Sử dụng tài khoản Google chính thức. Không cần tạo mật khẩu riêng.

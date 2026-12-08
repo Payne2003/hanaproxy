@@ -139,7 +139,7 @@ export default function CustomerDashboardPage() {
                 {data.recentOrders.length === 0 ? (
                   <EmptyState
                     title="Chưa có đơn hàng nào"
-                    description="Bắt đầu chọn quốc gia và số lượng proxy bạn cần trong kho HanaProxy."
+                    description="Bắt đầu chọn quốc gia và số lượng proxy bạn cần trong kho BuyProxy."
                     action={
                       <Link href="/customer/buy" className="btn btn-primary btn-sm">
                         Mua Proxy ngay

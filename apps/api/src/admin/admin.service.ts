@@ -849,7 +849,7 @@ export class AdminService {
       throw new NotFoundException('EXPORT_NOT_READY');
     }
     const buffer = await this.storage.readPrivateFile(job.filePath);
-    return { buffer, filename: `hanaproxy-${job.exportType.toLowerCase()}-${job.id.slice(0, 8)}.csv` };
+    return { buffer, filename: `buyproxy-${job.exportType.toLowerCase()}-${job.id.slice(0, 8)}.csv` };
   }
 
   // ===== SUPPORT =====

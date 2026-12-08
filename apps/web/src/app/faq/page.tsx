@@ -6,12 +6,12 @@ import { PublicShell } from '@/components/PublicShell';
 
 const FAQ_ITEMS = [
   {
-    q: 'HanaProxy cung cấp proxy từ nguồn nào?',
-    a: 'Toàn bộ proxy được cung cấp trực tiếp từ kho quản trị riêng của HanaProxy, được kiểm duyệt và nhập kho bởi đội ngũ quản trị trước khi mở bán. Chúng tôi không mua lại tự động qua API trung gian không rõ nguồn gốc.'
+    q: 'BuyProxy cung cấp proxy từ nguồn nào?',
+    a: 'Toàn bộ proxy được cung cấp trực tiếp từ kho quản trị riêng của BuyProxy, được kiểm duyệt và nhập kho bởi đội ngũ quản trị trước khi mở bán. Chúng tôi không mua lại tự động qua API trung gian không rõ nguồn gốc.'
   },
   {
     q: 'Tại sao sau khi bấm "Tôi đã chuyển khoản" tôi chưa nhận proxy ngay?',
-    a: 'HanaProxy sử dụng mã QR ngân hàng tĩnh và quy trình đối soát thủ công để đảm bảo chính xác 100%. Sau khi bạn bấm "Tôi đã chuyển khoản", đơn hàng chuyển sang trạng thái Chờ xác nhận tiền. Ngay khi quản trị viên kiểm tra tiền thực tế trong tài khoản ngân hàng và xác nhận giao, proxy sẽ được cấp vào tài khoản của bạn.'
+    a: 'BuyProxy sử dụng mã QR ngân hàng tĩnh và quy trình đối soát thủ công để đảm bảo chính xác 100%. Sau khi bạn bấm "Tôi đã chuyển khoản", đơn hàng chuyển sang trạng thái Chờ xác nhận tiền. Ngay khi quản trị viên kiểm tra tiền thực tế trong tài khoản ngân hàng và xác nhận giao, proxy sẽ được cấp vào tài khoản của bạn.'
   },
   {
     q: 'Trong lúc tôi chuyển khoản, người khác có mua mất proxy của tôi không?',
@@ -19,11 +19,11 @@ const FAQ_ITEMS = [
   },
   {
     q: 'Tôi có cần tạo mật khẩu mới khi đăng ký tài khoản không?',
-    a: 'Không cần. HanaProxy sử dụng đăng nhập chính thức bằng Google OAuth 2.0 / OpenID Connect với phạm vi tối thiểu (openid, email, profile). Chúng tôi không bao giờ thu thập mật khẩu Google của bạn.'
+    a: 'Không cần. BuyProxy sử dụng đăng nhập chính thức bằng Google OAuth 2.0 / OpenID Connect với phạm vi tối thiểu (openid, email, profile). Chúng tôi không bao giờ thu thập mật khẩu Google của bạn.'
   },
   {
-    q: 'HanaProxy hỗ trợ những quốc gia và giao thức nào?',
-    a: 'Hiện tại HanaProxy vận hành 5 kho quốc gia: Hoa Kỳ (US), Canada (CA), Nhật Bản (JP), Singapore (SG) và Mexico (MX), hỗ trợ HTTP, HTTPS và SOCKS5 (IPv4 và IPv6).'
+    q: 'BuyProxy hỗ trợ những quốc gia và giao thức nào?',
+    a: 'Hiện tại BuyProxy vận hành 5 kho quốc gia: Hoa Kỳ (US), Canada (CA), Nhật Bản (JP), Singapore (SG) và Mexico (MX), hỗ trợ HTTP, HTTPS và SOCKS5 (IPv4 và IPv6).'
   },
   {
     q: 'Thông tin đăng nhập proxy của tôi được bảo vệ như thế nào?',

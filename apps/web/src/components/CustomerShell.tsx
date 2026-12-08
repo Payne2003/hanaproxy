@@ -71,7 +71,7 @@ export function CustomerShell({
 
       <aside className={`portal-sidebar ${collapsed ? 'collapsed' : ''} ${mobileOpen ? 'mobile-open' : ''}`}>
         <div className="portal-sidebar-header">
-          <Link href="/" aria-label="HanaProxy">
+          <Link href="/" aria-label="BuyProxy">
             <BrandLogo compact={collapsed} inverse />
           </Link>
           <button

@@ -12,7 +12,7 @@ export default function PrivacyPage() {
           <section>
             <h2 className="h3">1. Dữ liệu thu thập tối thiểu</h2>
             <p className="text-sm text-muted">
-              Khi bạn đăng nhập bằng Google, HanaProxy chỉ yêu cầu quyền tối thiểu (<code>openid</code>, <code>email</code>, <code>profile</code>) để lưu Google Subject ID, email đã xác minh, tên hiển thị và ảnh đại diện. Chúng tôi không thu thập mật khẩu Google và không truy cập Gmail, Drive hay YouTube.
+              Khi bạn đăng nhập bằng Google, BuyProxy chỉ yêu cầu quyền tối thiểu (<code>openid</code>, <code>email</code>, <code>profile</code>) để lưu Google Subject ID, email đã xác minh, tên hiển thị và ảnh đại diện. Chúng tôi không thu thập mật khẩu Google và không truy cập Gmail, Drive hay YouTube.
             </p>
           </section>
           <section>

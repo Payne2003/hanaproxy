@@ -58,7 +58,7 @@ export default function PricingPage() {
             Bảng Giá & Tồn Kho Thực Tế
           </h1>
           <p className="text-muted" style={{ marginTop: 10 }}>
-            Giá bán và số lượng khả dụng được đồng bộ trực tiếp từ kho quản trị HanaProxy. Không phí ẩn, không tự động gia hạn ngoài ý muốn.
+            Giá bán và số lượng khả dụng được đồng bộ trực tiếp từ kho quản trị BuyProxy. Không phí ẩn, không tự động gia hạn ngoài ý muốn.
           </p>
         </div>
 

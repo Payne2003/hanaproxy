@@ -30,7 +30,7 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
     <div style={{ minHeight: '100vh', display: 'flex', flexDirection: 'column' }}>
       <header className="pub-header">
         <div className="container pub-header-inner">
-          <Link href="/" aria-label="HanaProxy Trang chủ">
+          <Link href="/" aria-label="BuyProxy Trang chủ">
             <BrandLogo />
           </Link>
 
@@ -115,7 +115,7 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
             <div style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <BrandLogo />
               <p className="text-muted text-sm" style={{ margin: 0 }}>
-                Nền tảng cung cấp proxy tĩnh từ kho vận hành riêng HanaProxy. Quản trị tồn kho minh bạch,
+                Nền tảng cung cấp proxy tĩnh từ kho vận hành riêng BuyProxy. Quản trị tồn kho minh bạch,
                 thanh toán chuyển khoản QR cố định và đối soát thủ công an toàn.
               </p>
               <div className="text-xs text-muted" style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
@@ -170,7 +170,7 @@ export function PublicShell({ children }: { children: React.ReactNode }) {
             }}
             className="text-xs text-muted"
           >
-            <span>© {new Date().getFullYear()} HanaProxy. Toàn bộ quyền được bảo lưu.</span>
+            <span>© {new Date().getFullYear()} BuyProxy. Toàn bộ quyền được bảo lưu.</span>
             <span>Hạ tầng quản lý tồn kho riêng · Thanh toán QR ngân hàng xác nhận thủ công</span>
           </div>
         </div>

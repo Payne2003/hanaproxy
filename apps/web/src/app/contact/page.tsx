@@ -43,7 +43,7 @@ export default function ContactPage() {
           Liên Hệ & Hỗ Trợ Kỹ Thuật
         </h1>
         <p className="text-muted" style={{ marginTop: 8 }}>
-          Gửi yêu cầu trực tiếp đến đội ngũ vận hành HanaProxy. Nếu bạn đã đăng nhập, bạn cũng có thể theo dõi phiếu hỗ trợ ngay tại Customer Portal.
+          Gửi yêu cầu trực tiếp đến đội ngũ vận hành BuyProxy. Nếu bạn đã đăng nhập, bạn cũng có thể theo dõi phiếu hỗ trợ ngay tại Customer Portal.
         </p>
 
         <div className="card card-body" style={{ marginTop: 28 }}>

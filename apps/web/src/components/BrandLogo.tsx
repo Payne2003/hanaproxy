@@ -11,9 +11,14 @@ export function BrandLogo({
     <span style={{ display: 'inline-flex', alignItems: 'center', gap: 10 }}>
       <svg width="32" height="32" viewBox="0 0 64 64" fill="none" aria-hidden="true">
         <rect width="64" height="64" rx="16" fill="#0B1324" />
-        <path d="M18 18H26V29H38V18H46V46H38V36H26V46H18V18Z" fill="#2563EB" />
-        <circle cx="48" cy="18" r="5" fill="#06B6D4" />
-        <circle cx="16" cy="46" r="4" fill="#10B981" />
+        <path
+          fillRule="evenodd"
+          clipRule="evenodd"
+          d="M19 16H34.5C41.2 16 45.5 19.6 45.5 25C45.5 28.4 43.6 30.8 40.6 31.8C44.4 32.8 46.8 35.8 46.8 39.8C46.8 45.2 42.3 48 35.2 48H19V16ZM27 22.5V29H33.5C36 29 37.5 27.8 37.5 25.8C37.5 23.7 36 22.5 33.5 22.5H27ZM27 35V41.5H34.2C37 41.5 38.6 40.3 38.6 38.2C38.6 36.2 37 35 34.2 35H27Z"
+          fill="#2563EB"
+        />
+        <circle cx="48" cy="18" r="4.5" fill="#06B6D4" />
+        <circle cx="16" cy="48" r="3.8" fill="#10B981" />
       </svg>
       {!compact && (
         <span
@@ -24,7 +29,7 @@ export function BrandLogo({
             color: inverse ? '#ffffff' : 'var(--text-primary)'
           }}
         >
-          Hana<span style={{ color: 'var(--brand-blue)' }}>Proxy</span>
+          Buy<span style={{ color: 'var(--brand-blue)' }}>Proxy</span>
         </span>
       )}
     </span>

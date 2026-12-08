@@ -214,7 +214,7 @@ export class CustomerController {
     reply.header('Content-Type', 'text/plain; charset=utf-8');
     reply.header(
       'Content-Disposition',
-      `attachment; filename="hanaproxy-my-proxies${countryEnum ? `-${countryEnum.toLowerCase()}` : ''}.txt"`
+      `attachment; filename="buyproxy-my-proxies${countryEnum ? `-${countryEnum.toLowerCase()}` : ''}.txt"`
     );
     reply.header('Cache-Control', 'no-store, private');
     return reply.send(txt);

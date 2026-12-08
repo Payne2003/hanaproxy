@@ -70,7 +70,7 @@ export class CryptoService {
     return this.base32Encode(bytes);
   }
 
-  buildTotpUri(secret: string, email: string, issuer = 'HanaProxy Admin'): string {
+  buildTotpUri(secret: string, email: string, issuer = 'BuyProxy Admin'): string {
     const label = encodeURIComponent(`${issuer}:${email}`);
     const issuerParam = encodeURIComponent(issuer);
     return `otpauth://totp/${label}?secret=${secret}&issuer=${issuerParam}&algorithm=SHA1&digits=6&period=30`;

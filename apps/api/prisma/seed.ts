@@ -14,7 +14,7 @@ const DEFAULT_PRODUCTS = [
     costPriceVnd: 22000,
     salePriceVnd: 45000,
     description:
-      'Proxy tĩnh Hoa Kỳ cấp từ kho riêng HanaProxy, băng thông không giới hạn, hỗ trợ xác thực Username/Password.',
+      'Proxy tĩnh Hoa Kỳ cấp từ kho riêng BuyProxy, băng thông không giới hạn, hỗ trợ xác thực Username/Password.',
     features: ['IP riêng không chia sẻ', 'Hỗ trợ HTTP/HTTPS', 'Cấp phát trực tiếp từ kho', 'Hỗ trợ kỹ thuật 24/7']
   },
   {
@@ -79,7 +79,7 @@ const DEFAULT_PRODUCTS = [
     costPriceVnd: 30000,
     salePriceVnd: 59000,
     description:
-      'Proxy Mexico riêng biệt từ kho HanaProxy, phục vụ kiểm thử thị trường Mỹ Latinh và đa dạng hóa khu vực IP.',
+      'Proxy Mexico riêng biệt từ kho BuyProxy, phục vụ kiểm thử thị trường Mỹ Latinh và đa dạng hóa khu vực IP.',
     features: ['IP Mexico City & Queretaro', 'IP riêng không dùng chung', 'Bảo mật thông tin đăng nhập', 'Hỗ trợ xuất TXT']
   }
 ];

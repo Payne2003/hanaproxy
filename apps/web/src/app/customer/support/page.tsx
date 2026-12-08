@@ -168,7 +168,7 @@ export default function CustomerSupportPage() {
                       }}
                     >
                       <div className="text-xs text-muted" style={{ marginBottom: 4 }}>
-                        <strong>{m.senderRole === 'SUPER_ADMIN' ? 'HanaProxy Support' : 'Bạn'}</strong> ·{' '}
+                        <strong>{m.senderRole === 'SUPER_ADMIN' ? 'BuyProxy Support' : 'Bạn'}</strong> ·{' '}
                         {formatDateTime(m.createdAt)}
                       </div>
                       <div className="text-sm">{m.body}</div>

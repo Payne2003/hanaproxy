@@ -60,7 +60,7 @@ export function loadConfig(): AppConfig {
   }
 
   return {
-    appName: process.env.APP_NAME || 'HanaProxy',
+    appName: process.env.APP_NAME || 'BuyProxy',
     appEnv,
     port: Number.parseInt(process.env.PORT || '4000', 10),
     host: process.env.HOST || '0.0.0.0',

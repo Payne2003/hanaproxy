@@ -251,7 +251,7 @@ function OrdersInner() {
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img
                         src={activeOrder.paymentSnapshot.qrImageUrl}
-                        alt="Mã QR chuyển khoản ngân hàng HanaProxy"
+                        alt="Mã QR chuyển khoản ngân hàng BuyProxy"
                         style={{
                           width: '100%',
                           maxWidth: 260,
@@ -263,7 +263,7 @@ function OrdersInner() {
                       />
                       <a
                         href={activeOrder.paymentSnapshot.qrImageUrl}
-                        download={`hanaproxy-qr-${activeOrder.orderCode}.png`}
+                        download={`buyproxy-qr-${activeOrder.orderCode}.png`}
                         className="btn btn-secondary btn-sm"
                       >
                         <Download size={14} /> Tải ảnh QR

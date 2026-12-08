@@ -20,7 +20,7 @@ export default function AcceptableUsePage() {
           <section>
             <h2 className="h3">2. Quyền sử dụng hợp pháp</h2>
             <p className="text-sm text-muted">
-              HanaProxy chỉ cung cấp các proxy mà chủ doanh nghiệp có quyền hợp pháp phân phối, phục vụ các mục đích hợp lệ như kiểm thử đa vùng, nghiên cứu thị trường công khai, giám sát hạ tầng và vận hành doanh nghiệp.
+              BuyProxy chỉ cung cấp các proxy mà chủ doanh nghiệp có quyền hợp pháp phân phối, phục vụ các mục đích hợp lệ như kiểm thử đa vùng, nghiên cứu thị trường công khai, giám sát hạ tầng và vận hành doanh nghiệp.
             </p>
           </section>
         </div>

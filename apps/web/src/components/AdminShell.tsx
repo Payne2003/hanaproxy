@@ -97,7 +97,7 @@ export function AdminShell({
         style={{ background: '#040814' }}
       >
         <div className="portal-sidebar-header">
-          <Link href="/admin/dashboard" aria-label="HanaProxy Super Admin">
+          <Link href="/admin/dashboard" aria-label="BuyProxy Super Admin">
             <BrandLogo compact={collapsed} inverse />
           </Link>
           <button

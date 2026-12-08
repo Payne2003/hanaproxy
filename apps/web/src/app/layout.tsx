@@ -19,11 +19,11 @@ const jetbrainsMono = JetBrains_Mono({
 
 export const metadata: Metadata = {
   title: {
-    default: 'HanaProxy — Hạ Tầng Proxy Tĩnh Doanh Nghiệp (US · CA · JP · SG · MX)',
-    template: '%s | HanaProxy'
+    default: 'BuyProxy — Hạ Tầng Proxy Tĩnh Doanh Nghiệp (US · CA · JP · SG · MX)',
+    template: '%s | BuyProxy'
   },
   description:
-    'Website cung cấp proxy tĩnh từ kho vận hành riêng HanaProxy tại Hoa Kỳ, Canada, Nhật Bản, Singapore và Mexico. Đăng nhập Google an toàn, thanh toán QR ngân hàng minh bạch và cấp phát nguyên tử.'
+    'Website cung cấp proxy tĩnh từ kho vận hành riêng BuyProxy tại Hoa Kỳ, Canada, Nhật Bản, Singapore và Mexico. Đăng nhập Google an toàn, thanh toán QR ngân hàng minh bạch và cấp phát nguyên tử.'
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {

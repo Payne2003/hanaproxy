@@ -10,10 +10,10 @@ export default function DocsPage() {
     <PublicShell>
       <div className="container" style={{ paddingTop: 48, maxWidth: 960 }}>
         <h1 className="h1" style={{ fontSize: 'clamp(1.8rem, 3vw, 2.4rem)' }}>
-          Tài Liệu Kỹ Thuật HanaProxy
+          Tài Liệu Kỹ Thuật BuyProxy
         </h1>
         <p className="text-muted" style={{ marginTop: 10 }}>
-          Hướng dẫn cấu hình và kết nối proxy HTTP/HTTPS, SOCKS5, định dạng IPv4 & IPv6 từ kho HanaProxy.
+          Hướng dẫn cấu hình và kết nối proxy HTTP/HTTPS, SOCKS5, định dạng IPv4 & IPv6 từ kho BuyProxy.
         </p>
 
         <div style={{ display: 'grid', gap: 20, marginTop: 32 }}>
@@ -88,7 +88,7 @@ print(resp.json())`}</pre>
             <ol className="text-sm text-muted" style={{ display: 'grid', gap: 8, paddingLeft: 20 }}>
               <li>Chọn quốc gia (US, CA, JP, SG, MX), loại proxy và số lượng tại <strong>Mua Proxy</strong>.</li>
               <li>Hệ thống khóa giữ chỗ đúng số lượng proxy trong kho theo thời hạn giữ chỗ của đơn hàng.</li>
-              <li>Quét mã QR ngân hàng cố định của HanaProxy, nhập đúng số tiền và nội dung chuyển khoản duy nhất hiển thị trên màn hình.</li>
+              <li>Quét mã QR ngân hàng cố định của BuyProxy, nhập đúng số tiền và nội dung chuyển khoản duy nhất hiển thị trên màn hình.</li>
               <li>Bấm <strong>Tôi đã chuyển khoản</strong> (kèm mã giao dịch hoặc ảnh biên lai nếu có).</li>
               <li>Sau khi Super Admin kiểm tra tiền thực tế và bấm xác nhận giao, proxy xuất hiện ngay trong <strong>Proxy của tôi</strong>.</li>
             </ol>

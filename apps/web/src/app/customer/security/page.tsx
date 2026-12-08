@@ -63,7 +63,7 @@ export default function CustomerSecurityPage() {
   return (
     <CustomerShell
       title="Bảo mật & Phiên đăng nhập"
-      subtitle="Quản lý các thiết bị đang giữ phiên đăng nhập HanaProxy của bạn"
+      subtitle="Quản lý các thiết bị đang giữ phiên đăng nhập BuyProxy của bạn"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 

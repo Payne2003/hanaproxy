@@ -59,7 +59,7 @@ export default function HomePage() {
               Kho Proxy Tĩnh Riêng Biệt cho Doanh Nghiệp & Kỹ Sư Hệ Thống
             </h1>
             <p className="hero-sub">
-              HanaProxy vận hành trực tiếp kho proxy riêng tại 5 khu vực chiến lược — Hoa Kỳ, Canada,
+              BuyProxy vận hành trực tiếp kho proxy riêng tại 5 khu vực chiến lược — Hoa Kỳ, Canada,
               Nhật Bản, Singapore và Mexico. Giữ chỗ nguyên tử không bán trùng, xác nhận thanh toán
               ngân hàng minh bạch và bảo mật thông tin đăng nhập bằng mã hóa AES-256-GCM.
             </p>
@@ -224,7 +224,7 @@ export default function HomePage() {
               step: '03',
               icon: QrCode,
               title: 'Chuyển khoản QR cố định',
-              desc: 'Quét mã QR ngân hàng của HanaProxy, nhập đúng số tiền và nội dung chuyển khoản duy nhất rồi bấm "Tôi đã chuyển khoản".'
+              desc: 'Quét mã QR ngân hàng của BuyProxy, nhập đúng số tiền và nội dung chuyển khoản duy nhất rồi bấm "Tôi đã chuyển khoản".'
             },
             {
               step: '04',
