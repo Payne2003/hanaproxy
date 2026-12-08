@@ -75,6 +75,9 @@ services:
 
   worker:
     image: hanaproxy-api:latest
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
     command: ["node", "dist/worker.js"]
     restart: unless-stopped
     depends_on:
