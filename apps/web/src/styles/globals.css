@@ -520,7 +520,16 @@ pre,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 8px;
   border-bottom: 1px solid var(--border-sidebar);
+}
+
+.portal-sidebar.collapsed .portal-sidebar-header {
+  height: auto;
+  flex-direction: column;
+  justify-content: center;
+  padding: 14px 8px 10px;
+  gap: 10px;
 }
 
 .portal-nav {
@@ -542,6 +551,11 @@ pre,
   font-weight: 500;
   color: var(--text-sidebar);
   transition: all var(--transition-fast);
+}
+
+.portal-sidebar.collapsed .portal-nav-item {
+  justify-content: center;
+  padding: 10px;
 }
 
 .portal-nav-item:hover {
