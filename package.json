@@ -1,0 +1,29 @@
+{
+  "name": "hanaproxy",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HanaProxy - Enterprise Proxy Inventory & Manual QR Fulfillment Platform",
+  "packageManager": "pnpm@12.21.0",
+  "engines": {
+    "node": ">=22.0.0",
+    "pnpm": ">=10.0.0"
+  },
+  "scripts": {
+    "dev:api": "pnpm --filter @hanaproxy/api dev",
+    "dev:worker": "pnpm --filter @hanaproxy/api dev:worker",
+    "dev:web": "pnpm --filter @hanaproxy/web dev",
+    "build": "pnpm --filter @hanaproxy/shared build && pnpm --filter @hanaproxy/api build && pnpm --filter @hanaproxy/web build",
+    "lint": "pnpm -r lint",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm --filter @hanaproxy/shared test && pnpm --filter @hanaproxy/api test",
+    "test:integration": "pnpm --filter @hanaproxy/api test:integration",
+    "test:security": "pnpm --filter @hanaproxy/api test:security",
+    "test:e2e": "pnpm --filter @hanaproxy/api test:e2e",
+    "db:generate": "pnpm --filter @hanaproxy/api db:generate",
+    "db:migrate": "pnpm --filter @hanaproxy/api db:migrate",
+    "db:push": "pnpm --filter @hanaproxy/api db:push",
+    "db:seed": "pnpm --filter @hanaproxy/api db:seed",
+    "bootstrap:admin": "pnpm --filter @hanaproxy/api bootstrap:admin",
+    "secret-scan": "bash scripts/secret-scan.sh"
+  }
+}

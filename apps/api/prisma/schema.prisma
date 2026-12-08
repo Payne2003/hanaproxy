@@ -1,0 +1,417 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum UserRole {
+  CUSTOMER
+  SUPER_ADMIN
+}
+
+enum AccountStatus {
+  ACTIVE
+  SUSPENDED
+}
+
+enum Country {
+  US
+  CA
+  JP
+  SG
+  MX
+}
+
+enum ProxyProtocol {
+  HTTP
+  HTTPS
+  SOCKS5
+}
+
+enum ProxyType {
+  DATACENTER
+  ISP
+  RESIDENTIAL
+  MOBILE
+}
+
+enum ProxyStatus {
+  AVAILABLE
+  RESERVED
+  DELIVERED
+  EXPIRED
+  DISABLED
+}
+
+enum ImportBatchStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+enum OrderStatus {
+  PENDING_PAYMENT
+  PAYMENT_REPORTED
+  PAID
+  DELIVERING
+  COMPLETED
+  CANCELLED
+  EXPIRED
+}
+
+enum PaymentSubmissionStatus {
+  REPORTED
+  CONFIRMED
+  REJECTED
+}
+
+enum OutboxStatus {
+  PENDING
+  PROCESSED
+  FAILED
+}
+
+enum TicketStatus {
+  OPEN
+  IN_PROGRESS
+  RESOLVED
+  CLOSED
+}
+
+enum ExportJobStatus {
+  PENDING
+  PROCESSING
+  COMPLETED
+  FAILED
+}
+
+model User {
+  id                 String        @id @default(uuid())
+  googleSub          String?       @unique @map("google_sub")
+  email              String        @unique
+  emailVerified      Boolean       @default(false) @map("email_verified")
+  fullName           String        @map("full_name")
+  avatarUrl          String?       @map("avatar_url")
+  role               UserRole      @default(CUSTOMER)
+  status             AccountStatus @default(ACTIVE)
+  mfaEnabled         Boolean       @default(false) @map("mfa_enabled")
+  mfaSecretEncrypted String?       @map("mfa_secret_encrypted")
+  lastLoginAt        DateTime?     @map("last_login_at")
+  createdAt          DateTime      @default(now()) @map("created_at")
+  updatedAt          DateTime      @updatedAt @map("updated_at")
+
+  sessions           Session[]
+  orders             Order[]
+  ownedProxies       ProxyItem[]   @relation("OwnedProxies")
+  importBatches      ImportBatch[]
+  paymentSubmissions PaymentSubmission[] @relation("CustomerPaymentSubmissions")
+  reviewedPayments   PaymentSubmission[] @relation("AdminReviewedPayments")
+  supportTickets     SupportTicket[]
+  supportMessages    SupportMessage[]
+  auditLogs          AuditLog[]
+  notifications      Notification[]
+  exportJobs         ExportJob[]
+
+  @@index([role, status])
+  @@map("users")
+}
+
+model SuperAdminBootstrap {
+  id          String    @id @default(uuid())
+  email       String    @unique
+  googleSub   String?   @unique @map("google_sub")
+  activatedAt DateTime? @map("activated_at")
+  createdAt   DateTime  @default(now()) @map("created_at")
+
+  @@map("super_admin_bootstraps")
+}
+
+model Session {
+  id            String    @id @default(uuid())
+  userId        String    @map("user_id")
+  tokenHash     String    @unique @map("token_hash")
+  csrfToken     String    @map("csrf_token")
+  mfaVerifiedAt DateTime? @map("mfa_verified_at")
+  reauthUntil   DateTime? @map("reauth_until")
+  ipAddress     String?   @map("ip_address")
+  userAgent     String?   @map("user_agent")
+  expiresAt     DateTime  @map("expires_at")
+  revokedAt     DateTime? @map("revoked_at")
+  createdAt     DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, revokedAt])
+  @@index([expiresAt])
+  @@map("sessions")
+}
+
+model Product {
+  id           String        @id @default(uuid())
+  country      Country
+  name         String
+  slug         String        @unique
+  protocol     ProxyProtocol @default(HTTP)
+  proxyType    ProxyType     @default(DATACENTER) @map("proxy_type")
+  durationDays Int           @default(30) @map("duration_days")
+  costPriceVnd Int           @map("cost_price_vnd")
+  salePriceVnd Int           @map("sale_price_vnd")
+  description  String
+  features     Json          @default("[]")
+  isActive     Boolean       @default(true) @map("is_active")
+  createdAt    DateTime      @default(now()) @map("created_at")
+  updatedAt    DateTime      @updatedAt @map("updated_at")
+
+  orders Order[]
+
+  @@index([country, isActive])
+  @@map("products")
+}
+
+model ImportBatch {
+  id               String            @id @default(uuid())
+  uploadedById     String            @map("uploaded_by_id")
+  country          Country
+  originalFileName String            @map("original_file_name")
+  storedFilePath   String            @map("stored_file_path")
+  protocol         ProxyProtocol
+  proxyType        ProxyType         @map("proxy_type")
+  costPriceVnd     Int               @map("cost_price_vnd")
+  salePriceVnd     Int               @map("sale_price_vnd")
+  expiresAt        DateTime?         @map("expires_at")
+  totalLines       Int               @default(0) @map("total_lines")
+  validLines       Int               @default(0) @map("valid_lines")
+  importedCount    Int               @default(0) @map("imported_count")
+  duplicateCount   Int               @default(0) @map("duplicate_count")
+  invalidCount     Int               @default(0) @map("invalid_count")
+  status           ImportBatchStatus @default(PENDING)
+  errorSummary     Json              @default("[]") @map("error_summary")
+  createdAt        DateTime          @default(now()) @map("created_at")
+  completedAt      DateTime?         @map("completed_at")
+
+  uploadedBy User        @relation(fields: [uploadedById], references: [id])
+  proxies    ProxyItem[]
+
+  @@index([country, status])
+  @@index([createdAt])
+  @@map("import_batches")
+}
+
+model ProxyItem {
+  id                    String        @id @default(uuid())
+  country               Country
+  host                  String
+  port                  Int
+  ipVersion             Int           @default(4) @map("ip_version")
+  usernameEncrypted     String        @map("username_encrypted")
+  passwordEncrypted     String        @map("password_encrypted")
+  credentialFingerprint String        @unique @map("credential_fingerprint")
+  protocol              ProxyProtocol @default(HTTP)
+  proxyType             ProxyType     @default(DATACENTER) @map("proxy_type")
+  costPriceVnd          Int           @map("cost_price_vnd")
+  salePriceVnd          Int           @map("sale_price_vnd")
+  status                ProxyStatus   @default(AVAILABLE)
+  importBatchId         String?       @map("import_batch_id")
+  reservedOrderId       String?       @map("reserved_order_id")
+  ownerId               String?       @map("owner_id")
+  reservedUntil         DateTime?     @map("reserved_until")
+  deliveredAt           DateTime?     @map("delivered_at")
+  expiresAt             DateTime?     @map("expires_at")
+  createdAt             DateTime      @default(now()) @map("created_at")
+  updatedAt             DateTime      @updatedAt @map("updated_at")
+
+  importBatch   ImportBatch? @relation(fields: [importBatchId], references: [id])
+  reservedOrder Order?       @relation("OrderProxies", fields: [reservedOrderId], references: [id])
+  owner         User?        @relation("OwnedProxies", fields: [ownerId], references: [id])
+
+  @@index([country, status, protocol, proxyType])
+  @@index([reservedOrderId])
+  @@index([ownerId, status])
+  @@index([status, reservedUntil])
+  @@index([status, expiresAt])
+  @@map("proxy_items")
+}
+
+model Order {
+  id                   String        @id @default(uuid())
+  orderCode            String        @unique @map("order_code")
+  transferContent      String        @unique @map("transfer_content")
+  customerId           String        @map("customer_id")
+  productId            String?       @map("product_id")
+  country              Country
+  protocol             ProxyProtocol
+  proxyType            ProxyType     @map("proxy_type")
+  quantity             Int
+  unitCostVnd          Int           @map("unit_cost_vnd")
+  unitPriceVnd         Int           @map("unit_price_vnd")
+  totalCostVnd         Int           @map("total_cost_vnd")
+  totalAmountVnd       Int           @map("total_amount_vnd")
+  status               OrderStatus   @default(PENDING_PAYMENT)
+  reservationExpiresAt DateTime      @map("reservation_expires_at")
+  paymentSnapshot      Json          @map("payment_snapshot")
+  idempotencyKey       String?       @unique @map("idempotency_key")
+  paidAt               DateTime?     @map("paid_at")
+  deliveredAt          DateTime?     @map("delivered_at")
+  cancelledAt          DateTime?     @map("cancelled_at")
+  cancelReason         String?       @map("cancel_reason")
+  createdAt            DateTime      @default(now()) @map("created_at")
+  updatedAt            DateTime      @updatedAt @map("updated_at")
+
+  customer           User                @relation(fields: [customerId], references: [id])
+  product            Product?            @relation(fields: [productId], references: [id])
+  proxies            ProxyItem[]         @relation("OrderProxies")
+  paymentSubmissions PaymentSubmission[]
+
+  @@index([customerId, createdAt])
+  @@index([status, createdAt])
+  @@index([status, reservationExpiresAt])
+  @@map("orders")
+}
+
+model PaymentSubmission {
+  id             String                  @id @default(uuid())
+  orderId        String                  @map("order_id")
+  customerId     String                  @map("customer_id")
+  transactionRef String?                 @map("transaction_ref")
+  note           String?
+  proofFilePath  String?                 @map("proof_file_path")
+  proofMimeType  String?                 @map("proof_mime_type")
+  status         PaymentSubmissionStatus @default(REPORTED)
+  reviewedById   String?                 @map("reviewed_by_id")
+  reviewedAt     DateTime?               @map("reviewed_at")
+  reviewNote     String?                 @map("review_note")
+  createdAt      DateTime                @default(now()) @map("created_at")
+  updatedAt      DateTime                @updatedAt @map("updated_at")
+
+  order      Order @relation(fields: [orderId], references: [id], onDelete: Cascade)
+  customer   User  @relation("CustomerPaymentSubmissions", fields: [customerId], references: [id])
+  reviewedBy User? @relation("AdminReviewedPayments", fields: [reviewedById], references: [id])
+
+  @@index([orderId, status])
+  @@index([customerId, createdAt])
+  @@map("payment_submissions")
+}
+
+model PaymentConfig {
+  id                    String   @id @default("default")
+  bankName              String   @default("") @map("bank_name")
+  bankAccountNumber     String   @default("") @map("bank_account_number")
+  bankAccountHolder     String   @default("") @map("bank_account_holder")
+  paymentQrImage        String   @default("/images/payment-qr.png") @map("payment_qr_image")
+  uploadedQrPath        String?  @map("uploaded_qr_path")
+  uploadedQrMime        String?  @map("uploaded_qr_mime")
+  paymentInstructions   String   @default("") @map("payment_instructions")
+  reservationTtlMinutes Int      @default(30) @map("reservation_ttl_minutes")
+  updatedById           String?  @map("updated_by_id")
+  updatedAt             DateTime @updatedAt @map("updated_at")
+
+  @@map("payment_configs")
+}
+
+model OutboxEvent {
+  id             String       @id @default(uuid())
+  aggregateType  String       @map("aggregate_type")
+  aggregateId    String       @map("aggregate_id")
+  eventType      String       @map("event_type")
+  payload        Json
+  idempotencyKey String       @unique @map("idempotency_key")
+  status         OutboxStatus @default(PENDING)
+  attempts       Int          @default(0)
+  lastError      String?      @map("last_error")
+  processedAt    DateTime?    @map("processed_at")
+  createdAt      DateTime     @default(now()) @map("created_at")
+
+  @@index([status, createdAt])
+  @@map("outbox_events")
+}
+
+model SupportTicket {
+  id        String       @id @default(uuid())
+  userId    String?      @map("user_id")
+  email     String
+  fullName  String       @map("full_name")
+  subject   String
+  category  String       @default("GENERAL")
+  status    TicketStatus @default(OPEN)
+  orderCode String?      @map("order_code")
+  createdAt DateTime     @default(now()) @map("created_at")
+  updatedAt DateTime     @updatedAt @map("updated_at")
+
+  user     User?            @relation(fields: [userId], references: [id])
+  messages SupportMessage[]
+
+  @@index([userId, status])
+  @@index([status, createdAt])
+  @@map("support_tickets")
+}
+
+model SupportMessage {
+  id         String   @id @default(uuid())
+  ticketId   String   @map("ticket_id")
+  senderId   String?  @map("sender_id")
+  senderRole String   @map("sender_role")
+  body       String
+  createdAt  DateTime @default(now()) @map("created_at")
+
+  ticket SupportTicket @relation(fields: [ticketId], references: [id], onDelete: Cascade)
+  sender User?         @relation(fields: [senderId], references: [id])
+
+  @@index([ticketId, createdAt])
+  @@map("support_messages")
+}
+
+model AuditLog {
+  id           String   @id @default(uuid())
+  actorId      String?  @map("actor_id")
+  actorRole    String?  @map("actor_role")
+  action       String
+  resourceType String   @map("resource_type")
+  resourceId   String?  @map("resource_id")
+  ipAddress    String?  @map("ip_address")
+  userAgent    String?  @map("user_agent")
+  metadata     Json     @default("{}")
+  createdAt    DateTime @default(now()) @map("created_at")
+
+  actor User? @relation(fields: [actorId], references: [id])
+
+  @@index([action, createdAt])
+  @@index([actorId, createdAt])
+  @@index([resourceType, resourceId])
+  @@map("audit_logs")
+}
+
+model Notification {
+  id        String    @id @default(uuid())
+  userId    String    @map("user_id")
+  title     String
+  message   String
+  type      String    @default("INFO")
+  readAt    DateTime? @map("read_at")
+  createdAt DateTime  @default(now()) @map("created_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId, readAt])
+  @@map("notifications")
+}
+
+model ExportJob {
+  id            String          @id @default(uuid())
+  requestedById String          @map("requested_by_id")
+  exportType    String          @map("export_type")
+  filters       Json            @default("{}")
+  status        ExportJobStatus @default(PENDING)
+  filePath      String?         @map("file_path")
+  errorMessage  String?         @map("error_message")
+  createdAt     DateTime        @default(now()) @map("created_at")
+  completedAt   DateTime?       @map("completed_at")
+
+  requestedBy User @relation(fields: [requestedById], references: [id])
+
+  @@index([requestedById, createdAt])
+  @@map("export_jobs")
+}

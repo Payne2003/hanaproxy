@@ -1,0 +1,127 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-hanaproxy}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-hanaproxy_local_pass}
+      POSTGRES_DB: ${POSTGRES_DB:-hanaproxy}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-hanaproxy} -d ${POSTGRES_DB:-hanaproxy}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    ports:
+      - "127.0.0.1:5432:5432"
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--maxmemory-policy", "noeviction"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    ports:
+      - "127.0.0.1:6379:6379"
+
+  api:
+    image: hanaproxy-api:latest
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-HanaProxy}
+      APP_ENV: ${APP_ENV:-production}
+      PORT: 4000
+      HOST: 0.0.0.0
+      APP_URL: ${APP_URL:-http://localhost:8080}
+      API_URL: ${API_URL:-http://localhost:8080}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hanaproxy}:${POSTGRES_PASSWORD:-hanaproxy_local_pass}@postgres:5432/${POSTGRES_DB:-hanaproxy}?schema=public&connection_limit=40
+      REDIS_URL: redis://redis:6379
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_64_char_random_hex_session_secret_0123456789abcdef0123}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_64_char_random_hex_encryption_key_0123456789abcdef0123}
+      GOOGLE_CLIENT_ID: ${GOOGLE_CLIENT_ID:-}
+      GOOGLE_CLIENT_SECRET: ${GOOGLE_CLIENT_SECRET:-}
+      GOOGLE_REDIRECT_URI: ${GOOGLE_REDIRECT_URI:-http://localhost:8080/api/auth/google/callback}
+      SUPER_ADMIN_BOOTSTRAP_EMAIL: ${SUPER_ADMIN_BOOTSTRAP_EMAIL:-}
+      PRIVATE_STORAGE_DIR: /app/storage
+      WEB_PUBLIC_IMAGES_DIR: /app/public-images
+      BANK_NAME: ${BANK_NAME:-}
+      BANK_ACCOUNT_NUMBER: ${BANK_ACCOUNT_NUMBER:-}
+      BANK_ACCOUNT_HOLDER: ${BANK_ACCOUNT_HOLDER:-}
+      PAYMENT_QR_IMAGE: ${PAYMENT_QR_IMAGE:-/images/payment-qr.png}
+      PAYMENT_INSTRUCTIONS: ${PAYMENT_INSTRUCTIONS:-}
+      RESERVATION_TTL_MINUTES: ${RESERVATION_TTL_MINUTES:-30}
+    volumes:
+      - private_storage:/app/storage
+      - ./apps/web/public/images:/app/public-images:ro
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:4000/api/health || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 6
+
+  worker:
+    image: hanaproxy-api:latest
+    command: ["node", "dist/worker.js"]
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      APP_NAME: ${APP_NAME:-HanaProxy}
+      APP_ENV: ${APP_ENV:-production}
+      DATABASE_URL: postgresql://${POSTGRES_USER:-hanaproxy}:${POSTGRES_PASSWORD:-hanaproxy_local_pass}@postgres:5432/${POSTGRES_DB:-hanaproxy}?schema=public&connection_limit=20
+      REDIS_URL: redis://redis:6379
+      SESSION_SECRET: ${SESSION_SECRET:-change_me_64_char_random_hex_session_secret_0123456789abcdef0123}
+      ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_64_char_random_hex_encryption_key_0123456789abcdef0123}
+      PRIVATE_STORAGE_DIR: /app/storage
+    volumes:
+      - private_storage:/app/storage
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+      args:
+        NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:8080}
+        NEXT_PUBLIC_API_URL: ${API_URL:-http://localhost:8080}
+        INTERNAL_API_URL: http://api:4000
+    restart: unless-stopped
+    depends_on:
+      api:
+        condition: service_healthy
+    environment:
+      INTERNAL_API_URL: http://api:4000
+      NEXT_PUBLIC_APP_URL: ${APP_URL:-http://localhost:8080}
+      NEXT_PUBLIC_API_URL: ${API_URL:-http://localhost:8080}
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    depends_on:
+      - api
+      - web
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "${HTTP_PORT:-8080}:80"
+
+volumes:
+  pg_data:
+  redis_data:
+  private_storage:

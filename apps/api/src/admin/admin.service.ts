@@ -1,0 +1,1032 @@
+import {
+  BadRequestException,
+  ConflictException,
+  ForbiddenException,
+  Injectable,
+  NotFoundException
+} from '@nestjs/common';
+import { COUNTRY_CODES, parseProxyLine } from '@hanaproxy/shared';
+import {
+  AccountStatus,
+  Country,
+  ImportBatchStatus,
+  OrderStatus,
+  PaymentSubmissionStatus,
+  ProxyProtocol,
+  ProxyStatus,
+  ProxyType,
+  TicketStatus,
+  UserRole
+} from '@prisma/client';
+import os from 'node:os';
+import { AuthService, AuthenticatedContext } from '../auth/auth.service';
+import { AuditService } from '../common/audit.service';
+import { CryptoService } from '../common/crypto.service';
+import { PrismaService } from '../common/prisma.service';
+import { RedisService } from '../common/redis.service';
+import { StorageService } from '../common/storage.service';
+import { PublicService } from '../public/public.service';
+import { QueueService } from '../queues/queue.service';
+
+@Injectable()
+export class AdminService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly crypto: CryptoService,
+    private readonly redis: RedisService,
+    private readonly storage: StorageService,
+    private readonly audit: AuditService,
+    private readonly authService: AuthService,
+    private readonly publicService: PublicService,
+    private readonly queues: QueueService
+  ) {}
+
+  async getDashboard() {
+    const [
+      totalCustomers,
+      completedAgg,
+      orderCountsRaw,
+      inventoryByCountryRaw,
+      expiredProxies,
+      queueStats,
+      readiness,
+      paymentStatus
+    ] = await Promise.all([
+      this.prisma.user.count({ where: { role: UserRole.CUSTOMER } }),
+      this.prisma.order.aggregate({
+        where: { status: OrderStatus.COMPLETED },
+        _sum: { totalAmountVnd: true, totalCostVnd: true },
+        _count: { _all: true }
+      }),
+      this.prisma.order.groupBy({
+        by: ['status'],
+        _count: { _all: true }
+      }),
+      this.prisma.proxyItem.groupBy({
+        by: ['country', 'status'],
+        _count: { _all: true }
+      }),
+      this.prisma.proxyItem.count({ where: { status: ProxyStatus.EXPIRED } }),
+      this.queues.getAllQueueStats(),
+      this.publicService.checkReadiness(),
+      this.publicService.getPaymentConfigStatus()
+    ]);
+
+    const orderCounts: Record<string, number> = {};
+    for (const row of orderCountsRaw) {
+      orderCounts[row.status] = row._count._all;
+    }
+
+    const inventoryByCountry = COUNTRY_CODES.map((code) => {
+      const rows = inventoryByCountryRaw.filter((r) => r.country === code);
+      const get = (st: ProxyStatus) => rows.find((r) => r.status === st)?._count._all ?? 0;
+      return {
+        country: code,
+        available: get(ProxyStatus.AVAILABLE),
+        reserved: get(ProxyStatus.RESERVED),
+        delivered: get(ProxyStatus.DELIVERED),
+        expired: get(ProxyStatus.EXPIRED),
+        disabled: get(ProxyStatus.DISABLED)
+      };
+    });
+
+    const totalRevenueVnd = completedAgg._sum.totalAmountVnd ?? 0;
+    const totalCostVnd = completedAgg._sum.totalCostVnd ?? 0;
+    const grossProfitVnd = totalRevenueVnd - totalCostVnd;
+    const totalAvailableInventory = inventoryByCountry.reduce((s, c) => s + c.available, 0);
+
+    const mem = process.memoryUsage();
+    return {
+      kpis: {
+        totalCustomers,
+        totalRevenueVnd,
+        totalCostVnd,
+        grossProfitVnd,
+        totalAvailableInventory,
+        pendingPaymentOrders: orderCounts[OrderStatus.PENDING_PAYMENT] ?? 0,
+        pendingConfirmationOrders: orderCounts[OrderStatus.PAYMENT_REPORTED] ?? 0,
+        pendingDeliveryOrders:
+          (orderCounts[OrderStatus.PAID] ?? 0) + (orderCounts[OrderStatus.DELIVERING] ?? 0),
+        completedOrders: orderCounts[OrderStatus.COMPLETED] ?? 0,
+        expiredProxies
+      },
+      inventoryByCountry,
+      queues: queueStats,
+      paymentConfigured: paymentStatus.configured,
+      serverHealth: {
+        ...readiness,
+        memoryRssMb: Math.round(mem.rss / 1024 / 1024),
+        heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
+        loadAvg1m: Number(os.loadavg()[0].toFixed(2)),
+        nodeVersion: process.version
+      }
+    };
+  }
+
+  // ===== PRODUCTS =====
+  async listProducts() {
+    return this.prisma.product.findMany({
+      orderBy: [{ country: 'asc' }, { salePriceVnd: 'asc' }]
+    });
+  }
+
+  async createProduct(
+    auth: AuthenticatedContext,
+    data: {
+      country: Country;
+      name: string;
+      slug: string;
+      protocol: ProxyProtocol;
+      proxyType: ProxyType;
+      durationDays: number;
+      costPriceVnd: number;
+      salePriceVnd: number;
+      description: string;
+      features?: string[];
+      isActive?: boolean;
+    }
+  ) {
+    const created = await this.prisma.product.create({
+      data: {
+        country: data.country,
+        name: data.name,
+        slug: data.slug.toLowerCase(),
+        protocol: data.protocol,
+        proxyType: data.proxyType,
+        durationDays: data.durationDays,
+        costPriceVnd: data.costPriceVnd,
+        salePriceVnd: data.salePriceVnd,
+        description: data.description,
+        features: data.features ?? [],
+        isActive: data.isActive ?? true
+      }
+    });
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PRODUCT_CREATED',
+      resourceType: 'Product',
+      resourceId: created.id,
+      metadata: { country: created.country, salePriceVnd: created.salePriceVnd }
+    });
+    return created;
+  }
+
+  async updateProduct(
+    auth: AuthenticatedContext,
+    id: string,
+    data: Partial<{
+      name: string;
+      protocol: ProxyProtocol;
+      proxyType: ProxyType;
+      durationDays: number;
+      costPriceVnd: number;
+      salePriceVnd: number;
+      description: string;
+      features: string[];
+      isActive: boolean;
+    }>
+  ) {
+    const existing = await this.prisma.product.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('PRODUCT_NOT_FOUND');
+
+    const updated = await this.prisma.product.update({
+      where: { id },
+      data
+    });
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PRODUCT_UPDATED',
+      resourceType: 'Product',
+      resourceId: id,
+      metadata: {
+        beforePrice: existing.salePriceVnd,
+        afterPrice: updated.salePriceVnd,
+        isActive: updated.isActive
+      }
+    });
+    return updated;
+  }
+
+  // ===== INVENTORY =====
+  async listInventory(filters: {
+    country?: Country;
+    status?: ProxyStatus;
+    protocol?: ProxyProtocol;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const page = Math.max(1, filters.page ?? 1);
+    const pageSize = Math.min(100, Math.max(10, filters.pageSize ?? 50));
+    const where = {
+      ...(filters.country ? { country: filters.country } : {}),
+      ...(filters.status ? { status: filters.status } : {}),
+      ...(filters.protocol ? { protocol: filters.protocol } : {})
+    };
+
+    const [total, items] = await Promise.all([
+      this.prisma.proxyItem.count({ where }),
+      this.prisma.proxyItem.findMany({
+        where,
+        select: {
+          id: true,
+          country: true,
+          host: true,
+          port: true,
+          ipVersion: true,
+          protocol: true,
+          proxyType: true,
+          costPriceVnd: true,
+          salePriceVnd: true,
+          status: true,
+          reservedOrderId: true,
+          ownerId: true,
+          deliveredAt: true,
+          expiresAt: true,
+          createdAt: true
+        },
+        orderBy: { createdAt: 'desc' },
+        skip: (page - 1) * pageSize,
+        take: pageSize
+      })
+    ]);
+
+    return { total, page, pageSize, items };
+  }
+
+  async updateInventoryItem(
+    auth: AuthenticatedContext,
+    id: string,
+    patch: { status?: ProxyStatus; costPriceVnd?: number; salePriceVnd?: number }
+  ) {
+    const item = await this.prisma.proxyItem.findUnique({ where: { id } });
+    if (!item) throw new NotFoundException('PROXY_NOT_FOUND');
+
+    // Never allow reverting a DELIVERED or RESERVED proxy directly via ad-hoc patch
+    if (
+      patch.status &&
+      (item.status === ProxyStatus.DELIVERED || item.status === ProxyStatus.RESERVED) &&
+      patch.status === ProxyStatus.AVAILABLE
+    ) {
+      throw new ConflictException('CANNOT_REOPEN_ALLOCATED_PROXY');
+    }
+
+    const updated = await this.prisma.proxyItem.update({
+      where: { id },
+      data: {
+        ...(patch.status ? { status: patch.status } : {}),
+        ...(patch.costPriceVnd !== undefined ? { costPriceVnd: patch.costPriceVnd } : {}),
+        ...(patch.salePriceVnd !== undefined ? { salePriceVnd: patch.salePriceVnd } : {})
+      },
+      select: {
+        id: true,
+        country: true,
+        host: true,
+        port: true,
+        status: true,
+        costPriceVnd: true,
+        salePriceVnd: true
+      }
+    });
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_INVENTORY_ITEM_UPDATED',
+      resourceType: 'ProxyItem',
+      resourceId: id,
+      metadata: { beforeStatus: item.status, afterStatus: updated.status }
+    });
+    return updated;
+  }
+
+  // ===== TXT IMPORT =====
+  async previewTxtImport(buffer: Buffer) {
+    if (buffer.length === 0) throw new BadRequestException('EMPTY_TXT_FILE');
+    if (buffer.includes(0x00)) throw new BadRequestException('INVALID_TEXT_ENCODING');
+
+    const lines = buffer.toString('utf8').split(/\r?\n/);
+    let totalNonEmpty = 0;
+    let validCount = 0;
+    let invalidCount = 0;
+    let duplicateInFile = 0;
+
+    const seenFingerprints = new Set<string>();
+    const fingerprintsToCheck: string[] = [];
+    const previewRows: Array<{
+      lineNumber: number;
+      host: string;
+      port: number;
+      ipVersion: number;
+      usernameMasked: string;
+    }> = [];
+    const invalidSamples: Array<{ lineNumber: number; error: string }> = [];
+
+    for (let i = 0; i < lines.length; i++) {
+      const raw = lines[i];
+      if (!raw.trim()) continue;
+      totalNonEmpty++;
+      const parsed = parseProxyLine(raw, i + 1);
+      if (!parsed.ok) {
+        invalidCount++;
+        if (invalidSamples.length < 30) {
+          invalidSamples.push({ lineNumber: parsed.lineNumber, error: parsed.error });
+        }
+        continue;
+      }
+
+      validCount++;
+      const fp = this.crypto.credentialFingerprint(
+        parsed.data.host,
+        parsed.data.port,
+        parsed.data.username,
+        parsed.data.password
+      );
+      if (seenFingerprints.has(fp)) {
+        duplicateInFile++;
+        continue;
+      }
+      seenFingerprints.add(fp);
+      if (fingerprintsToCheck.length < 5000) {
+        fingerprintsToCheck.push(fp);
+      }
+      if (previewRows.length < 25) {
+        previewRows.push({
+          lineNumber: parsed.data.lineNumber,
+          host: parsed.data.host,
+          port: parsed.data.port,
+          ipVersion: parsed.data.ipVersion,
+          usernameMasked:
+            parsed.data.username.length > 3
+              ? `${parsed.data.username.slice(0, 3)}***`
+              : '***'
+        });
+      }
+    }
+
+    let duplicateInDb = 0;
+    if (fingerprintsToCheck.length > 0) {
+      duplicateInDb = await this.prisma.proxyItem.count({
+        where: { credentialFingerprint: { in: fingerprintsToCheck } }
+      });
+    }
+
+    return {
+      totalLines: totalNonEmpty,
+      validLines: validCount,
+      invalidLines: invalidCount,
+      duplicateInFile,
+      duplicateInDb,
+      estimatedNewImports: Math.max(0, seenFingerprints.size - duplicateInDb),
+      previewRows,
+      invalidSamples
+    };
+  }
+
+  async createTxtImportBatch(
+    auth: AuthenticatedContext,
+    input: {
+      buffer: Buffer;
+      originalFileName: string;
+      country: Country;
+      protocol: ProxyProtocol;
+      proxyType: ProxyType;
+      costPriceVnd: number;
+      salePriceVnd: number;
+      expiresAt?: Date | null;
+    },
+    meta: { ipAddress?: string; userAgent?: string }
+  ) {
+    if (input.costPriceVnd < 0 || input.salePriceVnd <= 0) {
+      throw new BadRequestException('INVALID_PRICING');
+    }
+
+    const saved = await this.storage.savePrivateTxt(input.buffer, input.originalFileName);
+    const batch = await this.prisma.importBatch.create({
+      data: {
+        uploadedById: auth.user.id,
+        country: input.country,
+        originalFileName: saved.sanitizedName,
+        storedFilePath: saved.relativePath,
+        protocol: input.protocol,
+        proxyType: input.proxyType,
+        costPriceVnd: input.costPriceVnd,
+        salePriceVnd: input.salePriceVnd,
+        expiresAt: input.expiresAt ?? null,
+        status: ImportBatchStatus.PENDING
+      }
+    });
+
+    await this.queues.enqueueInventoryImport(batch.id);
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_TXT_IMPORT_QUEUED',
+      resourceType: 'ImportBatch',
+      resourceId: batch.id,
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: {
+        country: batch.country,
+        originalFileName: batch.originalFileName,
+        protocol: batch.protocol,
+        proxyType: batch.proxyType
+      }
+    });
+
+    return batch;
+  }
+
+  async listImportBatches() {
+    return this.prisma.importBatch.findMany({
+      include: {
+        uploadedBy: { select: { id: true, email: true, fullName: true } }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 100
+    });
+  }
+
+  async getImportBatch(id: string) {
+    const batch = await this.prisma.importBatch.findUnique({
+      where: { id },
+      include: {
+        uploadedBy: { select: { id: true, email: true, fullName: true } }
+      }
+    });
+    if (!batch) throw new NotFoundException('IMPORT_BATCH_NOT_FOUND');
+    return batch;
+  }
+
+  // ===== ORDERS, PAYMENTS & MANUAL FULFILLMENT =====
+  async listOrders(status?: OrderStatus) {
+    return this.prisma.order.findMany({
+      where: status ? { status } : undefined,
+      include: {
+        customer: { select: { id: true, email: true, fullName: true } },
+        paymentSubmissions: {
+          orderBy: { createdAt: 'desc' },
+          take: 3
+        }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200
+    });
+  }
+
+  async listPayments(status?: PaymentSubmissionStatus) {
+    return this.prisma.paymentSubmission.findMany({
+      where: status ? { status } : undefined,
+      include: {
+        order: {
+          select: {
+            id: true,
+            orderCode: true,
+            transferContent: true,
+            country: true,
+            quantity: true,
+            totalAmountVnd: true,
+            status: true,
+            paymentSnapshot: true,
+            createdAt: true
+          }
+        },
+        customer: { select: { id: true, email: true, fullName: true } }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200
+    });
+  }
+
+  /**
+   * Super Admin confirms real bank receipt ("Xác nhận thanh toán").
+   * Atomic conditional transition: PAYMENT_REPORTED -> PAID.
+   * Idempotent if already PAID.
+   */
+  async confirmOrderPayment(
+    auth: AuthenticatedContext,
+    orderId: string,
+    reviewNote?: string,
+    meta?: { ipAddress?: string; userAgent?: string }
+  ) {
+    const result = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string; status: string; order_code: string }>>`
+        SELECT id, status, order_code FROM orders WHERE id = ${orderId} FOR UPDATE
+      `;
+      const order = rows[0];
+      if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+
+      if (order.status === OrderStatus.PAID) {
+        return { idempotent: true, status: OrderStatus.PAID, orderCode: order.order_code };
+      }
+      if (order.status !== OrderStatus.PAYMENT_REPORTED) {
+        throw new ConflictException(`CANNOT_CONFIRM_PAYMENT_IN_STATE:${order.status}`);
+      }
+
+      const now = new Date();
+      await tx.order.update({
+        where: { id: orderId },
+        data: {
+          status: OrderStatus.PAID,
+          paidAt: now
+        }
+      });
+
+      await tx.paymentSubmission.updateMany({
+        where: { orderId, status: PaymentSubmissionStatus.REPORTED },
+        data: {
+          status: PaymentSubmissionStatus.CONFIRMED,
+          reviewedById: auth.user.id,
+          reviewedAt: now,
+          reviewNote: reviewNote?.trim().slice(0, 500) || 'Đã xác nhận nhận đủ tiền chuyển khoản'
+        }
+      });
+
+      return { idempotent: false, status: OrderStatus.PAID, orderCode: order.order_code };
+    });
+
+    if (!result.idempotent) {
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorRole: auth.user.role,
+        action: 'ADMIN_PAYMENT_CONFIRMED',
+        resourceType: 'Order',
+        resourceId: orderId,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        metadata: { orderCode: result.orderCode, reviewNote }
+      });
+    }
+
+    return { ok: true, ...result };
+  }
+
+  async rejectOrderPayment(
+    auth: AuthenticatedContext,
+    orderId: string,
+    input: { reason: string; cancelOrder?: boolean },
+    meta?: { ipAddress?: string; userAgent?: string }
+  ) {
+    if (!input.reason.trim()) {
+      throw new BadRequestException('REJECTION_REASON_REQUIRED');
+    }
+
+    const updatedOrder = await this.prisma.$transaction(async (tx) => {
+      const order = await tx.order.findUnique({ where: { id: orderId } });
+      if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+      if (order.status !== OrderStatus.PAYMENT_REPORTED) {
+        throw new ConflictException(`CANNOT_REJECT_PAYMENT_IN_STATE:${order.status}`);
+      }
+
+      const now = new Date();
+      await tx.paymentSubmission.updateMany({
+        where: { orderId, status: PaymentSubmissionStatus.REPORTED },
+        data: {
+          status: PaymentSubmissionStatus.REJECTED,
+          reviewedById: auth.user.id,
+          reviewedAt: now,
+          reviewNote: input.reason.trim().slice(0, 500)
+        }
+      });
+
+      if (input.cancelOrder) {
+        await tx.proxyItem.updateMany({
+          where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
+          data: { status: ProxyStatus.AVAILABLE, reservedOrderId: null, reservedUntil: null }
+        });
+        return tx.order.update({
+          where: { id: orderId },
+          data: {
+            status: OrderStatus.CANCELLED,
+            cancelledAt: now,
+            cancelReason: input.reason.trim().slice(0, 500)
+          }
+        });
+      }
+
+      return tx.order.update({
+        where: { id: orderId },
+        data: { status: OrderStatus.PENDING_PAYMENT }
+      });
+    });
+
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PAYMENT_REJECTED',
+      resourceType: 'Order',
+      resourceId: orderId,
+      ipAddress: meta?.ipAddress,
+      userAgent: meta?.userAgent,
+      metadata: { reason: input.reason, cancelled: Boolean(input.cancelOrder) }
+    });
+
+    return { ok: true, status: updatedOrder.status };
+  }
+
+  /**
+   * Super Admin clicks "Xác nhận giao Proxy".
+   * Atomically transitions PAID -> DELIVERING, records Transactional Outbox event,
+   * and dispatches idempotent BullMQ `order-delivery` job (`jobId = deliver-${orderId}`).
+   */
+  async confirmOrderDelivery(
+    auth: AuthenticatedContext,
+    orderId: string,
+    meta?: { ipAddress?: string; userAgent?: string }
+  ) {
+    const transition = await this.prisma.$transaction(async (tx) => {
+      const rows = await tx.$queryRaw<Array<{ id: string; status: string; order_code: string }>>`
+        SELECT id, status, order_code FROM orders WHERE id = ${orderId} FOR UPDATE
+      `;
+      const order = rows[0];
+      if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
+
+      if (order.status === OrderStatus.COMPLETED || order.status === OrderStatus.DELIVERING) {
+        return {
+          alreadyQueued: true,
+          status: order.status as OrderStatus,
+          orderCode: order.order_code
+        };
+      }
+
+      if (order.status !== OrderStatus.PAID) {
+        throw new ConflictException(`ORDER_MUST_BE_PAID_BEFORE_DELIVERY:${order.status}`);
+      }
+
+      await tx.order.update({
+        where: { id: orderId },
+        data: { status: OrderStatus.DELIVERING }
+      });
+
+      await tx.outboxEvent.upsert({
+        where: { idempotencyKey: `deliver-${orderId}` },
+        update: {},
+        create: {
+          aggregateType: 'Order',
+          aggregateId: orderId,
+          eventType: 'ORDER_DELIVERY_REQUESTED',
+          idempotencyKey: `deliver-${orderId}`,
+          payload: {
+            orderId,
+            actorId: auth.user.id
+          }
+        }
+      });
+
+      return {
+        alreadyQueued: false,
+        status: OrderStatus.DELIVERING,
+        orderCode: order.order_code
+      };
+    });
+
+    if (!transition.alreadyQueued) {
+      try {
+        await this.queues.enqueueOrderDelivery(orderId, auth.user.id);
+      } catch {
+        // Outbox poller ensures reliable dispatch
+      }
+
+      await this.audit.log({
+        actorId: auth.user.id,
+        actorRole: auth.user.role,
+        action: 'ADMIN_DELIVERY_CONFIRMED',
+        resourceType: 'Order',
+        resourceId: orderId,
+        ipAddress: meta?.ipAddress,
+        userAgent: meta?.userAgent,
+        metadata: { orderCode: transition.orderCode }
+      });
+    }
+
+    return {
+      ok: true,
+      status: transition.status,
+      alreadyQueued: transition.alreadyQueued
+    };
+  }
+
+  // ===== CUSTOMERS (NO ROLE ESCALATION ALLOWED FROM FRONTEND) =====
+  async listCustomers() {
+    const users = await this.prisma.user.findMany({
+      where: { role: UserRole.CUSTOMER },
+      select: {
+        id: true,
+        email: true,
+        emailVerified: true,
+        fullName: true,
+        avatarUrl: true,
+        status: true,
+        lastLoginAt: true,
+        createdAt: true,
+        _count: {
+          select: {
+            orders: true,
+            ownedProxies: true
+          }
+        }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: 200
+    });
+    return users;
+  }
+
+  async updateCustomerStatus(
+    auth: AuthenticatedContext,
+    customerId: string,
+    status: AccountStatus
+  ) {
+    const target = await this.prisma.user.findUnique({ where: { id: customerId } });
+    if (!target) throw new NotFoundException('CUSTOMER_NOT_FOUND');
+    if (target.role === UserRole.SUPER_ADMIN) {
+      throw new ForbiddenException('CANNOT_MODIFY_SUPER_ADMIN_HERE');
+    }
+
+    const updated = await this.prisma.user.update({
+      where: { id: customerId },
+      data: { status },
+      select: { id: true, email: true, status: true, role: true }
+    });
+
+    if (status === AccountStatus.SUSPENDED) {
+      await this.prisma.session.updateMany({
+        where: { userId: customerId, revokedAt: null },
+        data: { revokedAt: new Date() }
+      });
+    }
+
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_CUSTOMER_STATUS_UPDATED',
+      resourceType: 'User',
+      resourceId: customerId,
+      metadata: { beforeStatus: target.status, afterStatus: status }
+    });
+
+    return updated;
+  }
+
+  // ===== REVENUE & EXPORTS =====
+  async getRevenueReport() {
+    const byCountryRaw = await this.prisma.order.groupBy({
+      by: ['country'],
+      where: { status: OrderStatus.COMPLETED },
+      _sum: {
+        totalAmountVnd: true,
+        totalCostVnd: true,
+        quantity: true
+      },
+      _count: { _all: true }
+    });
+
+    const byCountry = COUNTRY_CODES.map((code) => {
+      const row = byCountryRaw.find((r) => r.country === code);
+      const revenueVnd = row?._sum.totalAmountVnd ?? 0;
+      const costVnd = row?._sum.totalCostVnd ?? 0;
+      const grossProfitVnd = revenueVnd - costVnd;
+      return {
+        country: code,
+        completedOrders: row?._count._all ?? 0,
+        proxiesSold: row?._sum.quantity ?? 0,
+        revenueVnd,
+        costVnd,
+        grossProfitVnd,
+        marginPercent: revenueVnd > 0 ? Number(((grossProfitVnd / revenueVnd) * 100).toFixed(1)) : 0
+      };
+    });
+
+    const totalRevenueVnd = byCountry.reduce((s, r) => s + r.revenueVnd, 0);
+    const totalCostVnd = byCountry.reduce((s, r) => s + r.costVnd, 0);
+    const totalGrossProfitVnd = totalRevenueVnd - totalCostVnd;
+
+    const recentExports = await this.prisma.exportJob.findMany({
+      orderBy: { createdAt: 'desc' },
+      take: 20
+    });
+
+    return {
+      totals: {
+        totalRevenueVnd,
+        totalCostVnd,
+        totalGrossProfitVnd,
+        marginPercent:
+          totalRevenueVnd > 0
+            ? Number(((totalGrossProfitVnd / totalRevenueVnd) * 100).toFixed(1))
+            : 0
+      },
+      byCountry,
+      recentExports
+    };
+  }
+
+  async requestRevenueExport(auth: AuthenticatedContext) {
+    const exportJob = await this.prisma.exportJob.create({
+      data: {
+        requestedById: auth.user.id,
+        exportType: 'REVENUE_CSV'
+      }
+    });
+    await this.queues.enqueueReportExport(exportJob.id);
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_REVENUE_EXPORT_REQUESTED',
+      resourceType: 'ExportJob',
+      resourceId: exportJob.id
+    });
+    return exportJob;
+  }
+
+  async downloadExportFile(exportId: string) {
+    const job = await this.prisma.exportJob.findUnique({ where: { id: exportId } });
+    if (!job || job.status !== 'COMPLETED' || !job.filePath) {
+      throw new NotFoundException('EXPORT_NOT_READY');
+    }
+    const buffer = await this.storage.readPrivateFile(job.filePath);
+    return { buffer, filename: `hanaproxy-${job.exportType.toLowerCase()}-${job.id.slice(0, 8)}.csv` };
+  }
+
+  // ===== SUPPORT =====
+  async listSupportTickets() {
+    return this.prisma.supportTicket.findMany({
+      include: {
+        messages: { orderBy: { createdAt: 'asc' } }
+      },
+      orderBy: { updatedAt: 'desc' },
+      take: 100
+    });
+  }
+
+  async replySupportTicket(auth: AuthenticatedContext, ticketId: string, body: string) {
+    const ticket = await this.prisma.supportTicket.findUnique({ where: { id: ticketId } });
+    if (!ticket) throw new NotFoundException('TICKET_NOT_FOUND');
+
+    const msg = await this.prisma.supportMessage.create({
+      data: {
+        ticketId,
+        senderId: auth.user.id,
+        senderRole: 'SUPER_ADMIN',
+        body: body.trim().slice(0, 4000)
+      }
+    });
+
+    await this.prisma.supportTicket.update({
+      where: { id: ticketId },
+      data: { status: TicketStatus.IN_PROGRESS, updatedAt: new Date() }
+    });
+
+    return msg;
+  }
+
+  async updateTicketStatus(ticketId: string, status: TicketStatus) {
+    return this.prisma.supportTicket.update({
+      where: { id: ticketId },
+      data: { status }
+    });
+  }
+
+  // ===== PAYMENT & STATIC QR SETTINGS (REQUIRES STEP-UP MFA RE-AUTH) =====
+  async getPaymentSettings() {
+    return this.publicService.getPaymentConfigStatus();
+  }
+
+  async updatePaymentSettings(
+    auth: AuthenticatedContext,
+    input: {
+      bankName: string;
+      bankAccountNumber: string;
+      bankAccountHolder: string;
+      paymentInstructions: string;
+      reservationTtlMinutes: number;
+      mfaCode?: string;
+    },
+    meta: { ipAddress?: string; userAgent?: string }
+  ) {
+    if (!auth.reauthValid) {
+      this.authService.assertInlineMfaCode(auth.user, input.mfaCode);
+    }
+
+    const before = await this.publicService.getOrCreatePaymentConfig();
+    const updated = await this.prisma.paymentConfig.update({
+      where: { id: 'default' },
+      data: {
+        bankName: input.bankName.trim().slice(0, 120),
+        bankAccountNumber: input.bankAccountNumber.trim().slice(0, 60),
+        bankAccountHolder: input.bankAccountHolder.trim().slice(0, 120),
+        paymentInstructions: input.paymentInstructions.trim().slice(0, 1000),
+        reservationTtlMinutes: Math.min(180, Math.max(5, input.reservationTtlMinutes)),
+        updatedById: auth.user.id
+      }
+    });
+
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PAYMENT_SETTINGS_UPDATED',
+      resourceType: 'PaymentConfig',
+      resourceId: 'default',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: {
+        before: {
+          bankName: before.bankName,
+          bankAccountNumber: before.bankAccountNumber,
+          bankAccountHolder: before.bankAccountHolder
+        },
+        after: {
+          bankName: updated.bankName,
+          bankAccountNumber: updated.bankAccountNumber,
+          bankAccountHolder: updated.bankAccountHolder
+        }
+      }
+    });
+
+    return this.publicService.getPaymentConfigStatus();
+  }
+
+  async uploadPaymentQrImage(
+    auth: AuthenticatedContext,
+    buffer: Buffer,
+    mfaCode: string | undefined,
+    meta: { ipAddress?: string; userAgent?: string }
+  ) {
+    if (!auth.reauthValid) {
+      this.authService.assertInlineMfaCode(auth.user, mfaCode);
+    }
+
+    const saved = await this.storage.saveValidatedImage('qr', buffer, 5 * 1024 * 1024);
+    await this.publicService.getOrCreatePaymentConfig();
+    await this.prisma.paymentConfig.update({
+      where: { id: 'default' },
+      data: {
+        uploadedQrPath: saved.relativePath,
+        uploadedQrMime: saved.mimeType,
+        updatedById: auth.user.id
+      }
+    });
+
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PAYMENT_QR_REPLACED',
+      resourceType: 'PaymentConfig',
+      resourceId: 'default',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: { mimeType: saved.mimeType }
+    });
+
+    return this.publicService.getPaymentConfigStatus();
+  }
+
+  // ===== AUDIT & SECURITY =====
+  async listAuditLogs(limit = 100) {
+    return this.prisma.auditLog.findMany({
+      include: {
+        actor: { select: { id: true, email: true, fullName: true, role: true } }
+      },
+      orderBy: { createdAt: 'desc' },
+      take: Math.min(200, Math.max(10, limit))
+    });
+  }
+
+  async getSecurityOverview(auth: AuthenticatedContext) {
+    const [activeSessions, recentSecurityEvents, adminCount] = await Promise.all([
+      this.authService.listUserSessions(auth.user.id),
+      this.prisma.auditLog.findMany({
+        where: {
+          action: {
+            in: [
+              'AUTH_GOOGLE_LOGIN',
+              'ADMIN_MFA_FAILED',
+              'ADMIN_MFA_VERIFIED',
+              'ADMIN_PAYMENT_SETTINGS_UPDATED',
+              'ADMIN_PAYMENT_QR_REPLACED'
+            ]
+          }
+        },
+        orderBy: { createdAt: 'desc' },
+        take: 30
+      }),
+      this.prisma.user.count({ where: { role: UserRole.SUPER_ADMIN } })
+    ]);
+
+    return {
+      currentSessionId: auth.sessionId,
+      mfaEnabled: auth.user.mfaEnabled,
+      mfaVerified: auth.mfaVerified,
+      reauthValid: auth.reauthValid,
+      superAdminCount: adminCount,
+      activeSessions,
+      recentSecurityEvents
+    };
+  }
+}
