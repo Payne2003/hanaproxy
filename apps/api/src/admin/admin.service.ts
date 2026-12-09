@@ -147,11 +147,19 @@ export class AdminService {
       isActive?: boolean;
     }
   ) {
+    const normalizedSlug = data.slug.toLowerCase();
+    const duplicate = await this.prisma.product.findUnique({ where: { slug: normalizedSlug } });
+    if (duplicate) {
+      throw new ConflictException(
+        `Mã slug "${normalizedSlug}" đã tồn tại. Vui lòng nhập slug khác (ví dụ: ${normalizedSlug}-2).`
+      );
+    }
+
     const created = await this.prisma.product.create({
       data: {
         country: data.country,
         name: data.name,
-        slug: data.slug.toLowerCase(),
+        slug: normalizedSlug,
         protocol: data.protocol,
         proxyType: data.proxyType,
         durationDays: data.durationDays,

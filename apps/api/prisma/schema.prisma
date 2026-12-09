@@ -160,7 +160,7 @@ model Product {
   durationDays        Int           @default(30) @map("duration_days")
   costPriceVnd        Int           @map("cost_price_vnd")
   salePriceVnd        Int           @map("sale_price_vnd")
-  manualStockCapacity Int           @default(0) @map("manual_stock_capacity")
+  manualStockCapacity Int           @default(100) @map("manual_stock_capacity")
   description         String
   features            Json          @default("[]")
   isActive            Boolean       @default(true) @map("is_active")
