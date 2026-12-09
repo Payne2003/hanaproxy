@@ -191,6 +191,7 @@ export class AdminService {
     auth: AuthenticatedContext,
     id: string,
     data: Partial<{
+      country: Country;
       name: string;
       protocol: ProxyProtocol;
       proxyType: ProxyType;
@@ -226,6 +227,35 @@ export class AdminService {
       }
     });
     return updated;
+  }
+
+  async deleteProduct(auth: AuthenticatedContext, id: string) {
+    const existing = await this.prisma.product.findUnique({ where: { id } });
+    if (!existing) throw new NotFoundException('PRODUCT_NOT_FOUND');
+
+    const activeOrders = await this.prisma.order.count({
+      where: {
+        productId: id,
+        status: { in: [OrderStatus.PENDING_PAYMENT, OrderStatus.PAYMENT_REPORTED, OrderStatus.PAID, OrderStatus.DELIVERING] }
+      }
+    });
+    if (activeOrders > 0) {
+      throw new ConflictException(
+        'Không thể xóa gói sản phẩm đang có đơn hàng chưa hoàn tất. Hãy Tạm khóa gói thay vì xóa.'
+      );
+    }
+
+    await this.prisma.product.delete({ where: { id } });
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: 'ADMIN_PRODUCT_DELETED',
+      resourceType: 'Product',
+      resourceId: id,
+      metadata: { slug: existing.slug, country: existing.country, name: existing.name }
+    });
+    return { ok: true, id };
   }
 
   // ===== INVENTORY =====

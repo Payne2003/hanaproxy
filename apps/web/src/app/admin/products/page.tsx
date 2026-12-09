@@ -1,11 +1,11 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Plus, Save } from 'lucide-react';
+import { Plus, Save, Trash2 } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { CountryFlag } from '@/components/BrandLogo';
 import { useToast } from '@/components/Providers';
-import { ErrorState, Skeleton, StatusBadge } from '@/components/UiPrimitives';
+import { ConfirmDialog, ErrorState, Skeleton, StatusBadge } from '@/components/UiPrimitives';
 import { apiFetch, formatVnd } from '@/lib/api';
 
 interface Product {
@@ -23,14 +23,23 @@ interface Product {
   isActive: boolean;
 }
 
+interface ProductEditState {
+  country: string;
+  cost: string;
+  sale: string;
+  manualStock: string;
+  active: boolean;
+}
+
 export default function AdminProductsPage() {
   const { toast } = useToast();
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [priceEdits, setPriceEdits] = useState<
-    Record<string, { cost: number; sale: number; manualStock: number; active: boolean }>
-  >({});
+  const [savingId, setSavingId] = useState<string | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<Product | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const [priceEdits, setPriceEdits] = useState<Record<string, ProductEditState>>({});
 
   const [newForm, setNewForm] = useState({
     country: 'US',
@@ -51,15 +60,13 @@ export default function AdminProductsPage() {
     apiFetch<{ products: Product[] }>('/api/admin/products')
       .then((res) => {
         setProducts(res.products);
-        const edits: Record<
-          string,
-          { cost: number; sale: number; manualStock: number; active: boolean }
-        > = {};
+        const edits: Record<string, ProductEditState> = {};
         for (const p of res.products) {
           edits[p.id] = {
-            cost: p.costPriceVnd,
-            sale: p.salePriceVnd,
-            manualStock: p.manualStockCapacity ?? 0,
+            country: p.country,
+            cost: String(p.costPriceVnd),
+            sale: String(p.salePriceVnd),
+            manualStock: String(p.manualStockCapacity ?? 0),
             active: p.isActive
           };
         }
@@ -76,20 +83,59 @@ export default function AdminProductsPage() {
   const handleSave = async (id: string) => {
     const edit = priceEdits[id];
     if (!edit) return;
+
+    const costPriceVnd = Number.parseInt(edit.cost.trim() || '0', 10);
+    const salePriceVnd = Number.parseInt(edit.sale.trim() || '0', 10);
+    const manualStockCapacity = Number.parseInt(edit.manualStock.trim() || '0', 10);
+
+    if (Number.isNaN(costPriceVnd) || costPriceVnd < 0) {
+      toast('Giá vốn phải là số nguyên >= 0', 'error');
+      return;
+    }
+    if (Number.isNaN(salePriceVnd) || salePriceVnd < 1000) {
+      toast('Giá bán phải từ 1.000đ trở lên', 'error');
+      return;
+    }
+    if (Number.isNaN(manualStockCapacity) || manualStockCapacity < 0 || manualStockCapacity > 100000) {
+      toast('Slot giao thủ công phải từ 0 đến 100.000', 'error');
+      return;
+    }
+
+    setSavingId(id);
     try {
       await apiFetch(`/api/admin/products/${id}`, {
         method: 'PATCH',
         body: JSON.stringify({
-          costPriceVnd: edit.cost,
-          salePriceVnd: edit.sale,
-          manualStockCapacity: Math.max(0, Math.floor(edit.manualStock || 0)),
+          country: edit.country,
+          costPriceVnd,
+          salePriceVnd,
+          manualStockCapacity,
           isActive: edit.active
         })
       });
-      toast('Đã cập nhật giá bán, slot giao thủ công và trạng thái gói sản phẩm', 'success');
+      toast('Đã cập nhật quốc gia, giá bán, slot giao thủ công và trạng thái', 'success');
       load();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Cập nhật thất bại', 'error');
+    } finally {
+      setSavingId(null);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!deleteTarget) return;
+    setDeleting(true);
+    try {
+      await apiFetch(`/api/admin/products/${deleteTarget.id}`, {
+        method: 'DELETE'
+      });
+      toast(`Đã xóa gói "${deleteTarget.name}"`, 'success');
+      setDeleteTarget(null);
+      load();
+    } catch (err) {
+      toast(err instanceof Error ? err.message : 'Xóa gói sản phẩm thất bại', 'error');
+    } finally {
+      setDeleting(false);
     }
   };
 
@@ -111,7 +157,7 @@ export default function AdminProductsPage() {
   return (
     <AdminShell
       title="Quản lý Sản phẩm, Giá bán & Slot hiển thị"
-      subtitle="Điều chỉnh giá vốn, giá bán và số lượng slot giao thủ công hiển thị trên trang chủ theo 5 quốc gia mà không cần nhập kho trước"
+      subtitle="Điều chỉnh giá vốn, giá bán, quốc gia và số lượng slot giao thủ công hiển thị trên trang chủ theo 5 quốc gia"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 
@@ -146,24 +192,41 @@ export default function AdminProductsPage() {
                     <th>Giá bán (VND)</th>
                     <th>Biên lãi</th>
                     <th>Trạng thái</th>
-                    <th>Lưu</th>
+                    <th>Thao tác</th>
                   </tr>
                 </thead>
                 <tbody>
                   {products.map((p) => {
                     const edit = priceEdits[p.id] || {
-                      cost: p.costPriceVnd,
-                      sale: p.salePriceVnd,
-                      manualStock: p.manualStockCapacity ?? 0,
+                      country: p.country,
+                      cost: String(p.costPriceVnd),
+                      sale: String(p.salePriceVnd),
+                      manualStock: String(p.manualStockCapacity ?? 0),
                       active: p.isActive
                     };
-                    const profit = edit.sale - edit.cost;
+                    const profit =
+                      (Number.parseInt(edit.sale || '0', 10) || 0) -
+                      (Number.parseInt(edit.cost || '0', 10) || 0);
                     return (
                       <tr key={p.id}>
                         <td>
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                            <CountryFlag code={p.country} size={20} />
-                            <strong>{p.country}</strong>
+                            <CountryFlag code={edit.country} size={20} />
+                            <select
+                              className="select"
+                              style={{ width: 72, padding: '6px 8px' }}
+                              value={edit.country}
+                              onChange={(e) =>
+                                setPriceEdits((prev) => ({
+                                  ...prev,
+                                  [p.id]: { ...edit, country: e.target.value }
+                                }))
+                              }
+                            >
+                              {['US', 'CA', 'JP', 'SG', 'MX'].map((c) => (
+                                <option key={c} value={c}>{c}</option>
+                              ))}
+                            </select>
                           </span>
                         </td>
                         <td>
@@ -177,46 +240,50 @@ export default function AdminProductsPage() {
                         </td>
                         <td>
                           <input
-                            type="number"
-                            min={0}
-                            max={100000}
+                            type="text"
+                            inputMode="numeric"
                             className="input"
-                            style={{ width: 96 }}
+                            style={{ width: 92 }}
                             value={edit.manualStock}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, '');
                               setPriceEdits((prev) => ({
                                 ...prev,
-                                [p.id]: { ...edit, manualStock: Number(e.target.value) }
-                              }))
-                            }
+                                [p.id]: { ...edit, manualStock: cleaned }
+                              }));
+                            }}
                           />
                         </td>
                         <td>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             className="input"
-                            style={{ width: 115 }}
+                            style={{ width: 110 }}
                             value={edit.cost}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, '');
                               setPriceEdits((prev) => ({
                                 ...prev,
-                                [p.id]: { ...edit, cost: Number(e.target.value) }
-                              }))
-                            }
+                                [p.id]: { ...edit, cost: cleaned }
+                              }));
+                            }}
                           />
                         </td>
                         <td>
                           <input
-                            type="number"
+                            type="text"
+                            inputMode="numeric"
                             className="input"
-                            style={{ width: 115 }}
+                            style={{ width: 110 }}
                             value={edit.sale}
-                            onChange={(e) =>
+                            onChange={(e) => {
+                              const cleaned = e.target.value.replace(/[^0-9]/g, '');
                               setPriceEdits((prev) => ({
                                 ...prev,
-                                [p.id]: { ...edit, sale: Number(e.target.value) }
-                              }))
-                            }
+                                [p.id]: { ...edit, sale: cleaned }
+                              }));
+                            }}
                           />
                         </td>
                         <td style={{ fontWeight: 700, color: profit >= 0 ? 'var(--brand-emerald)' : 'var(--brand-rose)' }}>
@@ -237,13 +304,24 @@ export default function AdminProductsPage() {
                           </button>
                         </td>
                         <td>
-                          <button
-                            type="button"
-                            className="btn btn-primary btn-sm"
-                            onClick={() => void handleSave(p.id)}
-                          >
-                            <Save size={14} /> Lưu
-                          </button>
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-sm"
+                              disabled={savingId === p.id}
+                              onClick={() => void handleSave(p.id)}
+                            >
+                              <Save size={14} /> {savingId === p.id ? 'Đang lưu...' : 'Lưu'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn btn-danger btn-sm"
+                              title="Xóa gói sản phẩm"
+                              onClick={() => setDeleteTarget(p)}
+                            >
+                              <Trash2 size={14} /> Xóa
+                            </button>
+                          </div>
                         </td>
                       </tr>
                     );
@@ -376,6 +454,17 @@ export default function AdminProductsPage() {
           </form>
         </div>
       </div>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Xóa gói sản phẩm?"
+        description={`Bạn có chắc muốn xóa vĩnh viễn gói "${deleteTarget?.name ?? ''}" (${deleteTarget?.slug ?? ''})? Gói đang có đơn hàng chưa hoàn tất sẽ không thể xóa.`}
+        confirmLabel="Xóa gói sản phẩm"
+        variant="danger"
+        loading={deleting}
+        onConfirm={() => void handleDelete()}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </AdminShell>
   );
 }

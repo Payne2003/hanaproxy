@@ -2,6 +2,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   Param,
@@ -53,7 +54,7 @@ const createProductSchema = z.object({
   isActive: z.boolean().optional()
 });
 
-const updateProductSchema = createProductSchema.omit({ country: true, slug: true }).partial();
+const updateProductSchema = createProductSchema.omit({ slug: true }).partial();
 
 const confirmDeliverySchema = z.object({
   proxyLines: z.string().max(2_000_000).optional(),
@@ -122,6 +123,11 @@ export class AdminController {
       throw new BadRequestException(parsed.error.issues[0]?.message ?? 'INVALID_PRODUCT_PATCH');
     }
     return this.adminService.updateProduct(auth, id, parsed.data);
+  }
+
+  @Delete('products/:id')
+  async deleteProduct(@CurrentAuth() auth: AuthenticatedContext, @Param('id') id: string) {
+    return this.adminService.deleteProduct(auth, id);
   }
 
   // ===== INVENTORY =====
