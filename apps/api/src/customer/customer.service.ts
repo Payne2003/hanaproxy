@@ -196,7 +196,7 @@ export class CustomerService {
     };
 
     const createdOrder = await this.prisma.$transaction(async (tx) => {
-      // PostgreSQL row-level locking with SKIP LOCKED guarantees zero overselling under concurrency
+      // 1. Try pre-imported AVAILABLE proxies first using FOR UPDATE SKIP LOCKED
       const lockedProxies = await tx.$queryRaw<
         Array<{ id: string; cost_price_vnd: number; sale_price_vnd: number }>
       >`
@@ -212,69 +212,130 @@ export class CustomerService {
         FOR UPDATE SKIP LOCKED
       `;
 
-      if (lockedProxies.length < input.quantity) {
-        throw new ConflictException(
-          `INSUFFICIENT_INVENTORY: Kho ${country} hiện chỉ còn ${lockedProxies.length} proxy khả dụng.`
-        );
-      }
+      if (lockedProxies.length === input.quantity) {
+        const unitPriceVnd = product ? product.salePriceVnd : lockedProxies[0].sale_price_vnd;
+        const totalCostVnd = lockedProxies.reduce((sum, p) => sum + p.cost_price_vnd, 0);
+        const unitCostVnd = Math.round(totalCostVnd / lockedProxies.length);
+        const totalAmountVnd = unitPriceVnd * input.quantity;
 
-      const unitPriceVnd = product ? product.salePriceVnd : lockedProxies[0].sale_price_vnd;
-      const totalCostVnd = lockedProxies.reduce((sum, p) => sum + p.cost_price_vnd, 0);
-      const unitCostVnd = Math.round(totalCostVnd / lockedProxies.length);
-      const totalAmountVnd = unitPriceVnd * input.quantity;
-
-      const order = await tx.order.create({
-        data: {
-          orderCode,
-          transferContent,
-          customerId: userId,
-          productId: product?.id ?? null,
-          country,
-          protocol,
-          proxyType,
-          quantity: input.quantity,
-          unitCostVnd,
-          unitPriceVnd,
-          totalCostVnd,
-          totalAmountVnd,
-          status: OrderStatus.PENDING_PAYMENT,
-          reservationExpiresAt,
-          paymentSnapshot,
-          idempotencyKey: input.idempotencyKey ?? null
-        }
-      });
-
-      const proxyIds = lockedProxies.map((p) => p.id);
-      const updated = await tx.proxyItem.updateMany({
-        where: {
-          id: { in: proxyIds },
-          status: ProxyStatus.AVAILABLE
-        },
-        data: {
-          status: ProxyStatus.RESERVED,
-          reservedOrderId: order.id,
-          reservedUntil: reservationExpiresAt
-        }
-      });
-
-      if (updated.count !== input.quantity) {
-        throw new ConflictException('CONCURRENT_RESERVATION_CONFLICT');
-      }
-
-      await tx.outboxEvent.create({
-        data: {
-          aggregateType: 'Order',
-          aggregateId: order.id,
-          eventType: 'RESERVATION_CREATED',
-          idempotencyKey: `reserve-${order.id}`,
-          payload: {
-            orderId: order.id,
-            delayMs: ttlMinutes * 60 * 1000
+        const order = await tx.order.create({
+          data: {
+            orderCode,
+            transferContent,
+            customerId: userId,
+            productId: product?.id ?? null,
+            country,
+            protocol,
+            proxyType,
+            quantity: input.quantity,
+            unitCostVnd,
+            unitPriceVnd,
+            totalCostVnd,
+            totalAmountVnd,
+            status: OrderStatus.PENDING_PAYMENT,
+            fulfillmentMode: 'INVENTORY',
+            reservationExpiresAt,
+            paymentSnapshot,
+            idempotencyKey: input.idempotencyKey ?? null
           }
-        }
-      });
+        });
 
-      return order;
+        const proxyIds = lockedProxies.map((p) => p.id);
+        const updated = await tx.proxyItem.updateMany({
+          where: {
+            id: { in: proxyIds },
+            status: ProxyStatus.AVAILABLE
+          },
+          data: {
+            status: ProxyStatus.RESERVED,
+            reservedOrderId: order.id,
+            reservedUntil: reservationExpiresAt
+          }
+        });
+
+        if (updated.count !== input.quantity) {
+          throw new ConflictException('CONCURRENT_RESERVATION_CONFLICT');
+        }
+
+        await tx.outboxEvent.create({
+          data: {
+            aggregateType: 'Order',
+            aggregateId: order.id,
+            eventType: 'RESERVATION_CREATED',
+            idempotencyKey: `reserve-${order.id}`,
+            payload: {
+              orderId: order.id,
+              delayMs: ttlMinutes * 60 * 1000
+            }
+          }
+        });
+
+        return order;
+      }
+
+      // 2. Otherwise, check atomic manual fulfillment capacity on Product (Super Admin supplies real proxies on delivery)
+      if (product) {
+        const lockedProducts = await tx.$queryRaw<
+          Array<{ id: string; manual_stock_capacity: number; cost_price_vnd: number; sale_price_vnd: number }>
+        >`
+          SELECT id, manual_stock_capacity, cost_price_vnd, sale_price_vnd
+          FROM products
+          WHERE id = ${product.id} AND is_active = true
+          FOR UPDATE
+        `;
+        const pRow = lockedProducts[0];
+        if (pRow && pRow.manual_stock_capacity >= input.quantity) {
+          await tx.product.update({
+            where: { id: pRow.id },
+            data: {
+              manualStockCapacity: { decrement: input.quantity }
+            }
+          });
+
+          const unitCostVnd = pRow.cost_price_vnd;
+          const unitPriceVnd = pRow.sale_price_vnd;
+          const order = await tx.order.create({
+            data: {
+              orderCode,
+              transferContent,
+              customerId: userId,
+              productId: pRow.id,
+              country,
+              protocol,
+              proxyType,
+              quantity: input.quantity,
+              unitCostVnd,
+              unitPriceVnd,
+              totalCostVnd: unitCostVnd * input.quantity,
+              totalAmountVnd: unitPriceVnd * input.quantity,
+              status: OrderStatus.PENDING_PAYMENT,
+              fulfillmentMode: 'MANUAL',
+              reservationExpiresAt,
+              paymentSnapshot,
+              idempotencyKey: input.idempotencyKey ?? null
+            }
+          });
+
+          await tx.outboxEvent.create({
+            data: {
+              aggregateType: 'Order',
+              aggregateId: order.id,
+              eventType: 'RESERVATION_CREATED',
+              idempotencyKey: `reserve-${order.id}`,
+              payload: {
+                orderId: order.id,
+                delayMs: ttlMinutes * 60 * 1000
+              }
+            }
+          });
+
+          return order;
+        }
+      }
+
+      throw new ConflictException(
+        `INSUFFICIENT_INVENTORY: Kho ${country} hiện chỉ còn ${lockedProxies.length + (product?.manualStockCapacity ?? 0)} proxy khả dụng.`
+      );
     });
 
     // Best-effort immediate enqueue (transactional outbox guarantees delivery even if Redis blinks)
@@ -448,14 +509,21 @@ export class CustomerService {
         throw new BadRequestException('ONLY_PENDING_ORDERS_CAN_BE_CANCELLED');
       }
 
-      await tx.proxyItem.updateMany({
-        where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
-        data: {
-          status: ProxyStatus.AVAILABLE,
-          reservedOrderId: null,
-          reservedUntil: null
-        }
-      });
+      if (order.fulfillmentMode === 'MANUAL' && order.productId) {
+        await tx.product.update({
+          where: { id: order.productId },
+          data: { manualStockCapacity: { increment: order.quantity } }
+        });
+      } else {
+        await tx.proxyItem.updateMany({
+          where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
+          data: {
+            status: ProxyStatus.AVAILABLE,
+            reservedOrderId: null,
+            reservedUntil: null
+          }
+        });
+      }
 
       return tx.order.update({
         where: { id: orderId },

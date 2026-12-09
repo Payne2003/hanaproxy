@@ -145,6 +145,9 @@ export class PublicService {
 
       const enrichedProducts = products.map((p) => {
         const key = `${p.country}:${p.protocol}:${p.proxyType}`;
+        const realStock = stockMap.get(key) ?? 0;
+        const manualSlots = p.manualStockCapacity ?? 0;
+        countryTotals.set(p.country, (countryTotals.get(p.country) ?? 0) + manualSlots);
         return {
           id: p.id,
           country: p.country,
@@ -156,7 +159,7 @@ export class PublicService {
           salePriceVnd: p.salePriceVnd,
           description: p.description,
           features: p.features,
-          availableStock: stockMap.get(key) ?? 0
+          availableStock: realStock + manualSlots
         };
       });
 
@@ -216,12 +219,11 @@ export class PublicService {
         totalStock += g._count._all;
       }
 
-      return {
-        country: {
-          ...COUNTRIES[upper],
-          availableStock: totalStock
-        },
-        products: products.map((p) => ({
+      const enrichedProducts = products.map((p) => {
+        const realStock = stockMap.get(`${p.protocol}:${p.proxyType}`) ?? 0;
+        const manualSlots = p.manualStockCapacity ?? 0;
+        totalStock += manualSlots;
+        return {
           id: p.id,
           country: p.country,
           name: p.name,
@@ -232,8 +234,16 @@ export class PublicService {
           salePriceVnd: p.salePriceVnd,
           description: p.description,
           features: p.features,
-          availableStock: stockMap.get(`${p.protocol}:${p.proxyType}`) ?? 0
-        })),
+          availableStock: realStock + manualSlots
+        };
+      });
+
+      return {
+        country: {
+          ...COUNTRIES[upper],
+          availableStock: totalStock
+        },
+        products: enrichedProducts,
         checkoutEnabled: paymentStatus.configured
       };
     });

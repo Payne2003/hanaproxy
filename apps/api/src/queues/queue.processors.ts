@@ -280,8 +280,18 @@ export class QueueProcessors {
    */
   async processReservationExpiration(orderId: string): Promise<boolean> {
     const expired = await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string; status: string; reservation_expires_at: Date; order_code: string }>>`
-        SELECT id, status, reservation_expires_at, order_code
+      const rows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          reservation_expires_at: Date;
+          order_code: string;
+          fulfillment_mode: string;
+          product_id: string | null;
+          quantity: number;
+        }>
+      >`
+        SELECT id, status, reservation_expires_at, order_code, fulfillment_mode, product_id, quantity
         FROM orders
         WHERE id = ${orderId}
         FOR UPDATE
@@ -291,17 +301,24 @@ export class QueueProcessors {
       if (order.status !== OrderStatus.PENDING_PAYMENT) return false;
       if (order.reservation_expires_at.getTime() > Date.now()) return false;
 
-      await tx.proxyItem.updateMany({
-        where: {
-          reservedOrderId: orderId,
-          status: ProxyStatus.RESERVED
-        },
-        data: {
-          status: ProxyStatus.AVAILABLE,
-          reservedOrderId: null,
-          reservedUntil: null
-        }
-      });
+      if (order.fulfillment_mode === 'MANUAL' && order.product_id) {
+        await tx.product.update({
+          where: { id: order.product_id },
+          data: { manualStockCapacity: { increment: order.quantity } }
+        });
+      } else {
+        await tx.proxyItem.updateMany({
+          where: {
+            reservedOrderId: orderId,
+            status: ProxyStatus.RESERVED
+          },
+          data: {
+            status: ProxyStatus.AVAILABLE,
+            reservedOrderId: null,
+            reservedUntil: null
+          }
+        });
+      }
 
       await tx.order.update({
         where: { id: orderId },

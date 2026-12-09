@@ -13,6 +13,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 22000,
     salePriceVnd: 45000,
+    manualStockCapacity: 100,
     description:
       'Proxy tĩnh Hoa Kỳ cấp từ kho riêng BuyProxy, băng thông không giới hạn, hỗ trợ xác thực Username/Password.',
     features: ['IP riêng không chia sẻ', 'Hỗ trợ HTTP/HTTPS', 'Cấp phát trực tiếp từ kho', 'Hỗ trợ kỹ thuật 24/7']
@@ -26,6 +27,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 38000,
     salePriceVnd: 75000,
+    manualStockCapacity: 100,
     description:
       'Proxy SOCKS5 ISP Hoa Kỳ độ tin cậy cao, phù hợp ứng dụng doanh nghiệp và kiểm thử đa phiên.',
     features: ['Giao thức SOCKS5 gốc', 'Dải IP ISP sạch', 'Tốc độ cao, ổn định', 'Xuất file TXT một chạm']
@@ -39,6 +41,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 25000,
     salePriceVnd: 49000,
+    manualStockCapacity: 100,
     description:
       'Proxy tĩnh Canada sạch, ổn định, tối ưu cho tác vụ nghiên cứu thị trường Bắc Mỹ và kiểm thử hệ thống.',
     features: ['Hạ tầng Toronto & Montreal', 'IP riêng cố định', 'Xác thực an toàn', 'Quản lý tập trung']
@@ -52,6 +55,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 28000,
     salePriceVnd: 55000,
+    manualStockCapacity: 100,
     description:
       'Proxy tĩnh Tokyo/Osaka kết nối độ trễ thấp từ Việt Nam, phù hợp vận hành dịch vụ khu vực Đông Á.',
     features: ['Cáp biển trực tiếp từ VN', 'IP Nhật Bản sạch', 'Hỗ trợ HTTP/HTTPS', 'Băng thông ổn định']
@@ -65,6 +69,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 24000,
     salePriceVnd: 48000,
+    manualStockCapacity: 100,
     description:
       'Proxy trung tâm dữ liệu Singapore với độ trễ thấp nhất từ Việt Nam, tối ưu cho API và giám sát thời gian thực.',
     features: ['Độ trễ thấp khu vực SEA', 'IP riêng 100%', 'Uptime ổn định', 'Tải TXT tức thì sau khi giao']
@@ -78,6 +83,7 @@ const DEFAULT_PRODUCTS = [
     durationDays: 30,
     costPriceVnd: 30000,
     salePriceVnd: 59000,
+    manualStockCapacity: 100,
     description:
       'Proxy Mexico riêng biệt từ kho BuyProxy, phục vụ kiểm thử thị trường Mỹ Latinh và đa dạng hóa khu vực IP.',
     features: ['IP Mexico City & Queretaro', 'IP riêng không dùng chung', 'Bảo mật thông tin đăng nhập', 'Hỗ trợ xuất TXT']
@@ -92,6 +98,10 @@ async function main() {
       create: product
     });
   }
+  await prisma.product.updateMany({
+    where: { manualStockCapacity: 0 },
+    data: { manualStockCapacity: 100 }
+  });
 
   // Ensure singleton PaymentConfig exists (unconfigured by default until real bank & QR provided)
   await prisma.paymentConfig.upsert({

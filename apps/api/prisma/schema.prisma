@@ -151,20 +151,21 @@ model Session {
 }
 
 model Product {
-  id           String        @id @default(uuid())
-  country      Country
-  name         String
-  slug         String        @unique
-  protocol     ProxyProtocol @default(HTTP)
-  proxyType    ProxyType     @default(DATACENTER) @map("proxy_type")
-  durationDays Int           @default(30) @map("duration_days")
-  costPriceVnd Int           @map("cost_price_vnd")
-  salePriceVnd Int           @map("sale_price_vnd")
-  description  String
-  features     Json          @default("[]")
-  isActive     Boolean       @default(true) @map("is_active")
-  createdAt    DateTime      @default(now()) @map("created_at")
-  updatedAt    DateTime      @updatedAt @map("updated_at")
+  id                  String        @id @default(uuid())
+  country             Country
+  name                String
+  slug                String        @unique
+  protocol            ProxyProtocol @default(HTTP)
+  proxyType           ProxyType     @default(DATACENTER) @map("proxy_type")
+  durationDays        Int           @default(30) @map("duration_days")
+  costPriceVnd        Int           @map("cost_price_vnd")
+  salePriceVnd        Int           @map("sale_price_vnd")
+  manualStockCapacity Int           @default(0) @map("manual_stock_capacity")
+  description         String
+  features            Json          @default("[]")
+  isActive            Boolean       @default(true) @map("is_active")
+  createdAt           DateTime      @default(now()) @map("created_at")
+  updatedAt           DateTime      @updatedAt @map("updated_at")
 
   orders Order[]
 
@@ -251,6 +252,7 @@ model Order {
   totalCostVnd         Int           @map("total_cost_vnd")
   totalAmountVnd       Int           @map("total_amount_vnd")
   status               OrderStatus   @default(PENDING_PAYMENT)
+  fulfillmentMode      String        @default("INVENTORY") @map("fulfillment_mode")
   reservationExpiresAt DateTime      @map("reservation_expires_at")
   paymentSnapshot      Json          @map("payment_snapshot")
   idempotencyKey       String?       @unique @map("idempotency_key")

@@ -18,6 +18,7 @@ interface Product {
   durationDays: number;
   costPriceVnd: number;
   salePriceVnd: number;
+  manualStockCapacity: number;
   description: string;
   isActive: boolean;
 }
@@ -27,7 +28,9 @@ export default function AdminProductsPage() {
   const [products, setProducts] = useState<Product[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const [priceEdits, setPriceEdits] = useState<Record<string, { cost: number; sale: number; active: boolean }>>({});
+  const [priceEdits, setPriceEdits] = useState<
+    Record<string, { cost: number; sale: number; manualStock: number; active: boolean }>
+  >({});
 
   const [newForm, setNewForm] = useState({
     country: 'US',
@@ -38,6 +41,7 @@ export default function AdminProductsPage() {
     durationDays: 30,
     costPriceVnd: 20000,
     salePriceVnd: 45000,
+    manualStockCapacity: 100,
     description: ''
   });
 
@@ -47,9 +51,17 @@ export default function AdminProductsPage() {
     apiFetch<{ products: Product[] }>('/api/admin/products')
       .then((res) => {
         setProducts(res.products);
-        const edits: Record<string, { cost: number; sale: number; active: boolean }> = {};
+        const edits: Record<
+          string,
+          { cost: number; sale: number; manualStock: number; active: boolean }
+        > = {};
         for (const p of res.products) {
-          edits[p.id] = { cost: p.costPriceVnd, sale: p.salePriceVnd, active: p.isActive };
+          edits[p.id] = {
+            cost: p.costPriceVnd,
+            sale: p.salePriceVnd,
+            manualStock: p.manualStockCapacity ?? 0,
+            active: p.isActive
+          };
         }
         setPriceEdits(edits);
       })
@@ -70,10 +82,11 @@ export default function AdminProductsPage() {
         body: JSON.stringify({
           costPriceVnd: edit.cost,
           salePriceVnd: edit.sale,
+          manualStockCapacity: Math.max(0, Math.floor(edit.manualStock || 0)),
           isActive: edit.active
         })
       });
-      toast('Đã cập nhật giá bán và trạng thái gói sản phẩm', 'success');
+      toast('Đã cập nhật giá bán, slot giao thủ công và trạng thái gói sản phẩm', 'success');
       load();
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Cập nhật thất bại', 'error');
@@ -97,10 +110,19 @@ export default function AdminProductsPage() {
 
   return (
     <AdminShell
-      title="Quản lý Sản phẩm & Giá bán"
-      subtitle="Điều chỉnh giá vốn, giá bán và mở/tắt gói sản phẩm theo 5 quốc gia mà không cần sửa source code"
+      title="Quản lý Sản phẩm, Giá bán & Slot hiển thị"
+      subtitle="Điều chỉnh giá vốn, giá bán và số lượng slot giao thủ công hiển thị trên trang chủ theo 5 quốc gia mà không cần nhập kho trước"
     >
       {error && <ErrorState message={error} onRetry={load} />}
+
+      <div className="alert alert-info" style={{ marginBottom: 18 }}>
+        <div className="text-sm">
+          <strong>Cơ chế Kho Kết Hợp (Hybrid):</strong> Số lượng hiển thị cho khách ={' '}
+          <strong>Proxy thật đã nạp TXT</strong> + <strong>Slot giao thủ công</strong> (mặc định 100/gói).
+          Khi khách đặt mua từ Slot giao thủ công và chuyển khoản xong, bạn chỉ cần dán danh sách Proxy thật
+          tại mục <strong>Xác nhận giao Proxy</strong> để cấp trực tiếp cho khách.
+        </div>
+      </div>
 
       <div style={{ display: 'grid', gap: 22 }}>
         <div className="card">
@@ -119,6 +141,7 @@ export default function AdminProductsPage() {
                     <th>Quốc gia</th>
                     <th>Tên gói</th>
                     <th>Giao thức / Loại</th>
+                    <th>Slot giao thủ công</th>
                     <th>Giá vốn (VND)</th>
                     <th>Giá bán (VND)</th>
                     <th>Biên lãi</th>
@@ -128,7 +151,12 @@ export default function AdminProductsPage() {
                 </thead>
                 <tbody>
                   {products.map((p) => {
-                    const edit = priceEdits[p.id] || { cost: p.costPriceVnd, sale: p.salePriceVnd, active: p.isActive };
+                    const edit = priceEdits[p.id] || {
+                      cost: p.costPriceVnd,
+                      sale: p.salePriceVnd,
+                      manualStock: p.manualStockCapacity ?? 0,
+                      active: p.isActive
+                    };
                     const profit = edit.sale - edit.cost;
                     return (
                       <tr key={p.id}>
@@ -150,8 +178,24 @@ export default function AdminProductsPage() {
                         <td>
                           <input
                             type="number"
+                            min={0}
+                            max={100000}
                             className="input"
-                            style={{ width: 120 }}
+                            style={{ width: 96 }}
+                            value={edit.manualStock}
+                            onChange={(e) =>
+                              setPriceEdits((prev) => ({
+                                ...prev,
+                                [p.id]: { ...edit, manualStock: Number(e.target.value) }
+                              }))
+                            }
+                          />
+                        </td>
+                        <td>
+                          <input
+                            type="number"
+                            className="input"
+                            style={{ width: 115 }}
                             value={edit.cost}
                             onChange={(e) =>
                               setPriceEdits((prev) => ({
@@ -165,7 +209,7 @@ export default function AdminProductsPage() {
                           <input
                             type="number"
                             className="input"
-                            style={{ width: 120 }}
+                            style={{ width: 115 }}
                             value={edit.sale}
                             onChange={(e) =>
                               setPriceEdits((prev) => ({
@@ -282,6 +326,20 @@ export default function AdminProductsPage() {
               />
             </div>
             <div className="field">
+              <label className="label">Slot giao thủ công (hiển thị)</label>
+              <input
+                type="number"
+                min={0}
+                max={100000}
+                className="input"
+                value={newForm.manualStockCapacity}
+                onChange={(e) =>
+                  setNewForm({ ...newForm, manualStockCapacity: Number(e.target.value) })
+                }
+                required
+              />
+            </div>
+            <div className="field">
               <label className="label">Giá vốn (VND)</label>
               <input
                 type="number"
@@ -301,7 +359,7 @@ export default function AdminProductsPage() {
                 required
               />
             </div>
-            <div className="field">
+            <div className="field" style={{ gridColumn: '1 / -1' }}>
               <label className="label">Mô tả</label>
               <input
                 className="input"

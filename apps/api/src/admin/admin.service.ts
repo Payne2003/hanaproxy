@@ -141,6 +141,7 @@ export class AdminService {
       durationDays: number;
       costPriceVnd: number;
       salePriceVnd: number;
+      manualStockCapacity?: number;
       description: string;
       features?: string[];
       isActive?: boolean;
@@ -156,6 +157,7 @@ export class AdminService {
         durationDays: data.durationDays,
         costPriceVnd: data.costPriceVnd,
         salePriceVnd: data.salePriceVnd,
+        manualStockCapacity: data.manualStockCapacity ?? 0,
         description: data.description,
         features: data.features ?? [],
         isActive: data.isActive ?? true
@@ -168,7 +170,11 @@ export class AdminService {
       action: 'ADMIN_PRODUCT_CREATED',
       resourceType: 'Product',
       resourceId: created.id,
-      metadata: { country: created.country, salePriceVnd: created.salePriceVnd }
+      metadata: {
+        country: created.country,
+        salePriceVnd: created.salePriceVnd,
+        manualStockCapacity: created.manualStockCapacity
+      }
     });
     return created;
   }
@@ -183,6 +189,7 @@ export class AdminService {
       durationDays: number;
       costPriceVnd: number;
       salePriceVnd: number;
+      manualStockCapacity: number;
       description: string;
       features: string[];
       isActive: boolean;
@@ -205,6 +212,8 @@ export class AdminService {
       metadata: {
         beforePrice: existing.salePriceVnd,
         afterPrice: updated.salePriceVnd,
+        beforeManualStock: existing.manualStockCapacity,
+        afterManualStock: updated.manualStockCapacity,
         isActive: updated.isActive
       }
     });
@@ -593,10 +602,19 @@ export class AdminService {
       });
 
       if (input.cancelOrder) {
-        await tx.proxyItem.updateMany({
-          where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
-          data: { status: ProxyStatus.AVAILABLE, reservedOrderId: null, reservedUntil: null }
-        });
+        if (order.fulfillmentMode === 'MANUAL') {
+          if (order.productId) {
+            await tx.product.update({
+              where: { id: order.productId },
+              data: { manualStockCapacity: { increment: order.quantity } }
+            });
+          }
+        } else {
+          await tx.proxyItem.updateMany({
+            where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
+            data: { status: ProxyStatus.AVAILABLE, reservedOrderId: null, reservedUntil: null }
+          });
+        }
         return tx.order.update({
           where: { id: orderId },
           data: {
@@ -630,31 +648,208 @@ export class AdminService {
 
   /**
    * Super Admin clicks "Xác nhận giao Proxy".
-   * Atomically transitions PAID -> DELIVERING, records Transactional Outbox event,
-   * and dispatches idempotent BullMQ `order-delivery` job (`jobId = deliver-${orderId}`).
+   * - INVENTORY orders: atomically transitions PAID -> DELIVERING, records Transactional Outbox event,
+   *   and dispatches idempotent BullMQ `order-delivery` job (`jobId = deliver-${orderId}`).
+   * - MANUAL orders: parses & validates the exact `order.quantity` real proxy lines provided by Super Admin,
+   *   encrypts credentials with AES-256-GCM, atomically inserts DELIVERED ProxyItems for the customer,
+   *   and transitions Order PAID -> COMPLETED in one PostgreSQL transaction.
    */
   async confirmOrderDelivery(
     auth: AuthenticatedContext,
     orderId: string,
+    input?: { proxyLines?: string; costPriceVnd?: number; expiresAt?: string },
     meta?: { ipAddress?: string; userAgent?: string }
   ) {
     const transition = await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string; status: string; order_code: string }>>`
-        SELECT id, status, order_code FROM orders WHERE id = ${orderId} FOR UPDATE
+      const rows = await tx.$queryRaw<
+        Array<{
+          id: string;
+          status: string;
+          order_code: string;
+          customer_id: string;
+          country: Country;
+          protocol: ProxyProtocol;
+          proxy_type: ProxyType;
+          quantity: number;
+          unit_cost_vnd: number;
+          unit_price_vnd: number;
+          fulfillment_mode: string;
+          product_id: string | null;
+        }>
+      >`
+        SELECT id, status, order_code, customer_id, country, protocol, proxy_type,
+               quantity, unit_cost_vnd, unit_price_vnd, fulfillment_mode, product_id
+        FROM orders
+        WHERE id = ${orderId}
+        FOR UPDATE
       `;
       const order = rows[0];
       if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
 
       if (order.status === OrderStatus.COMPLETED || order.status === OrderStatus.DELIVERING) {
         return {
+          mode: order.fulfillment_mode,
           alreadyQueued: true,
           status: order.status as OrderStatus,
-          orderCode: order.order_code
+          orderCode: order.order_code,
+          customerId: order.customer_id,
+          deliveredCount: order.quantity
         };
       }
 
       if (order.status !== OrderStatus.PAID) {
         throw new ConflictException(`ORDER_MUST_BE_PAID_BEFORE_DELIVERY:${order.status}`);
+      }
+
+      if (order.fulfillment_mode === 'MANUAL') {
+        const rawText = input?.proxyLines?.trim() ?? '';
+        if (!rawText) {
+          throw new BadRequestException('MANUAL_PROXY_LINES_REQUIRED');
+        }
+
+        const rawLines = rawText.split(/\r?\n/);
+        const parsedItems: Array<{
+          host: string;
+          port: number;
+          ipVersion: number;
+          username: string;
+          password: string;
+          fingerprint: string;
+        }> = [];
+        const invalidErrors: string[] = [];
+        const seenFingerprints = new Set<string>();
+
+        for (let i = 0; i < rawLines.length; i++) {
+          const line = rawLines[i].trim();
+          if (!line) continue;
+          const parsed = parseProxyLine(line, i + 1);
+          if (!parsed.ok) {
+            invalidErrors.push(`line ${parsed.lineNumber}: ${parsed.error}`);
+            continue;
+          }
+          const fp = this.crypto.credentialFingerprint(
+            parsed.data.host,
+            parsed.data.port,
+            parsed.data.username,
+            parsed.data.password
+          );
+          if (seenFingerprints.has(fp)) {
+            throw new BadRequestException('DUPLICATE_PROXY_LINES_IN_SUBMISSION');
+          }
+          seenFingerprints.add(fp);
+          parsedItems.push({
+            host: parsed.data.host,
+            port: parsed.data.port,
+            ipVersion: parsed.data.ipVersion,
+            username: parsed.data.username,
+            password: parsed.data.password,
+            fingerprint: fp
+          });
+        }
+
+        if (invalidErrors.length > 0) {
+          throw new BadRequestException(`INVALID_PROXY_LINES: ${invalidErrors.slice(0, 5).join(', ')}`);
+        }
+
+        if (parsedItems.length !== order.quantity) {
+          throw new BadRequestException(
+            `PROXY_COUNT_MISMATCH: expected ${order.quantity}, got ${parsedItems.length}`
+          );
+        }
+
+        const existingCount = await tx.proxyItem.count({
+          where: { credentialFingerprint: { in: parsedItems.map((p) => p.fingerprint) } }
+        });
+        if (existingCount > 0) {
+          throw new ConflictException('PROXY_ALREADY_EXISTS_IN_SYSTEM');
+        }
+
+        const now = new Date();
+        let expiresAt: Date;
+        if (input?.expiresAt && input.expiresAt.trim()) {
+          const parsedDate = new Date(input.expiresAt.trim());
+          if (Number.isNaN(parsedDate.getTime())) {
+            throw new BadRequestException('INVALID_EXPIRATION_DATE');
+          }
+          expiresAt = parsedDate;
+        } else {
+          let durationDays = 30;
+          if (order.product_id) {
+            const product = await tx.product.findUnique({
+              where: { id: order.product_id },
+              select: { durationDays: true }
+            });
+            if (product?.durationDays) {
+              durationDays = product.durationDays;
+            }
+          }
+          expiresAt = new Date(now.getTime() + durationDays * 24 * 60 * 60 * 1000);
+        }
+
+        const unitCostVnd =
+          typeof input?.costPriceVnd === 'number' &&
+          Number.isInteger(input.costPriceVnd) &&
+          input.costPriceVnd >= 0
+            ? input.costPriceVnd
+            : order.unit_cost_vnd;
+        const totalCostVnd = unitCostVnd * order.quantity;
+
+        await tx.proxyItem.createMany({
+          data: parsedItems.map((item) => ({
+            country: order.country,
+            host: item.host,
+            port: item.port,
+            ipVersion: item.ipVersion,
+            usernameEncrypted: this.crypto.encrypt(item.username),
+            passwordEncrypted: this.crypto.encrypt(item.password),
+            credentialFingerprint: item.fingerprint,
+            protocol: order.protocol,
+            proxyType: order.proxy_type,
+            costPriceVnd: unitCostVnd,
+            salePriceVnd: order.unit_price_vnd,
+            status: ProxyStatus.DELIVERED,
+            reservedOrderId: order.id,
+            ownerId: order.customer_id,
+            deliveredAt: now,
+            expiresAt
+          }))
+        });
+
+        await tx.order.update({
+          where: { id: order.id },
+          data: {
+            status: OrderStatus.COMPLETED,
+            deliveredAt: now,
+            unitCostVnd,
+            totalCostVnd
+          }
+        });
+
+        await tx.outboxEvent.upsert({
+          where: { idempotencyKey: `delivered-notif-${orderId}` },
+          update: {},
+          create: {
+            aggregateType: 'Order',
+            aggregateId: orderId,
+            eventType: 'ORDER_DELIVERED_NOTIFICATION',
+            idempotencyKey: `delivered-notif-${orderId}`,
+            payload: {
+              orderId,
+              orderCode: order.order_code,
+              customerId: order.customer_id,
+              quantity: order.quantity
+            }
+          }
+        });
+
+        return {
+          mode: 'MANUAL',
+          alreadyQueued: false,
+          status: OrderStatus.COMPLETED,
+          orderCode: order.order_code,
+          customerId: order.customer_id,
+          deliveredCount: order.quantity
+        };
       }
 
       await tx.order.update({
@@ -678,35 +873,69 @@ export class AdminService {
       });
 
       return {
+        mode: 'INVENTORY',
         alreadyQueued: false,
         status: OrderStatus.DELIVERING,
-        orderCode: order.order_code
+        orderCode: order.order_code,
+        customerId: order.customer_id,
+        deliveredCount: order.quantity
       };
     });
 
     if (!transition.alreadyQueued) {
-      try {
-        await this.queues.enqueueOrderDelivery(orderId, auth.user.id);
-      } catch {
-        // Outbox poller ensures reliable dispatch
-      }
+      if (transition.mode === 'MANUAL') {
+        await this.redis.invalidatePublicCatalogCache();
+        try {
+          await this.queues.enqueueNotification({
+            userId: transition.customerId,
+            title: `Đơn hàng ${transition.orderCode} đã được giao Proxy`,
+            message: `Bạn đã nhận ${transition.deliveredCount} proxy. Mở mục Proxy của tôi để sao chép hoặc tải TXT.`,
+            type: 'ORDER_DELIVERED',
+            dedupeKey: `notif-delivered-${orderId}`
+          });
+        } catch {
+          // Non-fatal; outbox event recorded
+        }
 
-      await this.audit.log({
-        actorId: auth.user.id,
-        actorRole: auth.user.role,
-        action: 'ADMIN_DELIVERY_CONFIRMED',
-        resourceType: 'Order',
-        resourceId: orderId,
-        ipAddress: meta?.ipAddress,
-        userAgent: meta?.userAgent,
-        metadata: { orderCode: transition.orderCode }
-      });
+        await this.audit.log({
+          actorId: auth.user.id,
+          actorRole: auth.user.role,
+          action: 'ADMIN_MANUAL_DELIVERY_COMPLETED',
+          resourceType: 'Order',
+          resourceId: orderId,
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+          metadata: {
+            orderCode: transition.orderCode,
+            deliveredCount: transition.deliveredCount,
+            fulfillmentMode: 'MANUAL'
+          }
+        });
+      } else {
+        try {
+          await this.queues.enqueueOrderDelivery(orderId, auth.user.id);
+        } catch {
+          // Outbox poller ensures reliable dispatch
+        }
+
+        await this.audit.log({
+          actorId: auth.user.id,
+          actorRole: auth.user.role,
+          action: 'ADMIN_DELIVERY_CONFIRMED',
+          resourceType: 'Order',
+          resourceId: orderId,
+          ipAddress: meta?.ipAddress,
+          userAgent: meta?.userAgent,
+          metadata: { orderCode: transition.orderCode }
+        });
+      }
     }
 
     return {
       ok: true,
       status: transition.status,
-      alreadyQueued: transition.alreadyQueued
+      alreadyQueued: transition.alreadyQueued,
+      deliveredCount: transition.mode === 'MANUAL' ? transition.deliveredCount : undefined
     };
   }
 

@@ -47,12 +47,19 @@ const createProductSchema = z.object({
   durationDays: z.number().int().min(1).max(365),
   costPriceVnd: z.number().int().min(0),
   salePriceVnd: z.number().int().min(1000),
+  manualStockCapacity: z.number().int().min(0).max(100000).optional(),
   description: z.string().trim().min(5).max(1000),
   features: z.array(z.string().trim().min(1).max(120)).optional(),
   isActive: z.boolean().optional()
 });
 
 const updateProductSchema = createProductSchema.omit({ country: true, slug: true }).partial();
+
+const confirmDeliverySchema = z.object({
+  proxyLines: z.string().max(2_000_000).optional(),
+  costPriceVnd: z.number().int().min(0).optional(),
+  expiresAt: z.string().trim().optional()
+});
 
 const updateInventorySchema = z.object({
   status: z.nativeEnum(ProxyStatus).optional(),
@@ -298,9 +305,19 @@ export class AdminController {
   async confirmDelivery(
     @CurrentAuth() auth: AuthenticatedContext,
     @Param('id') id: string,
+    @Body() body: unknown,
     @Req() req: FastifyRequest
   ) {
-    return this.adminService.confirmOrderDelivery(auth, id, {
+    let input: { proxyLines?: string; costPriceVnd?: number; expiresAt?: string } | undefined;
+    if (body && typeof body === 'object' && Object.keys(body as Record<string, unknown>).length > 0) {
+      const parsed = confirmDeliverySchema.safeParse(body);
+      if (!parsed.success) {
+        throw new BadRequestException(parsed.error.issues[0]?.message ?? 'INVALID_DELIVERY_PAYLOAD');
+      }
+      input = parsed.data;
+    }
+
+    return this.adminService.confirmOrderDelivery(auth, id, input, {
       ipAddress: req.ip,
       userAgent: String(req.headers['user-agent'] ?? '')
     });

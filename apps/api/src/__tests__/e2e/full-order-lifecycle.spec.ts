@@ -39,6 +39,8 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
   let customerCsrf = '';
   let batchId = '';
   let orderId = '';
+  let manualProductId = '';
+  const manualOrderIds: string[] = [];
 
   beforeAll(async () => {
     process.env.TEST_AUTH_SECRET = testSecret;
@@ -115,6 +117,13 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     if (batchId) {
       await prisma.proxyItem.deleteMany({ where: { importBatchId: batchId } });
       await prisma.importBatch.deleteMany({ where: { id: batchId } });
+    }
+    if (manualOrderIds.length > 0) {
+      await prisma.proxyItem.deleteMany({ where: { reservedOrderId: { in: manualOrderIds } } });
+      await prisma.order.deleteMany({ where: { id: { in: manualOrderIds } } });
+    }
+    if (manualProductId) {
+      await prisma.product.deleteMany({ where: { id: manualProductId } });
     }
     if (orderId) {
       await prisma.order.deleteMany({ where: { id: orderId } });
@@ -275,5 +284,169 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(exportRes.statusCode).toBe(200);
     expect(exportRes.body).toContain(`203.0.113.10:8080:jp_${tag}_1:Pass!111`);
     expect(exportRes.body).toContain(`[2001:db8::${tag.slice(-4)}]:8080:jp_${tag}_2:Pass!222`);
+  });
+
+  it('executes manual capacity flow: Manual Slot Reservation -> Cancel Restoration -> Admin Real Proxy Injection -> Customer Export', async () => {
+    // 1. Admin creates a product with 10 manual fulfillment slots and 0 pre-imported proxies
+    const createProdRes = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: {
+        country: Country.SG,
+        name: `SG Manual ${tag}`,
+        slug: `sg-manual-${tag}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+        protocol: ProxyProtocol.SOCKS5,
+        proxyType: ProxyType.RESIDENTIAL,
+        durationDays: 30,
+        costPriceVnd: 30000,
+        salePriceVnd: 65000,
+        manualStockCapacity: 10,
+        description: 'Manual on-demand real proxy fulfillment test'
+      }
+    });
+    expect(createProdRes.statusCode).toBe(201);
+    manualProductId = createProdRes.json().id;
+    expect(createProdRes.json().manualStockCapacity).toBe(10);
+
+    // 2. Public catalog reflects availableStock >= 10
+    const catalogRes = await app.inject({ method: 'GET', url: '/api/public/catalog' });
+    expect(catalogRes.statusCode).toBe(200);
+    const catalogProd = catalogRes
+      .json()
+      .products.find((p: { id: string }) => p.id === manualProductId);
+    expect(catalogProd).toBeDefined();
+    expect(catalogProd.availableStock).toBe(10);
+
+    // 3. Customer orders 2 -> fulfillmentMode = MANUAL, capacity drops 10 -> 8
+    const orderRes = await app.inject({
+      method: 'POST',
+      url: '/api/customer/orders',
+      headers: {
+        cookie: customerCookie,
+        'x-csrf-token': customerCsrf,
+        'idempotency-key': `e2e-manual-order-${tag}`
+      },
+      payload: {
+        country: Country.SG,
+        protocol: ProxyProtocol.SOCKS5,
+        proxyType: ProxyType.RESIDENTIAL,
+        quantity: 2,
+        productId: manualProductId
+      }
+    });
+    expect(orderRes.statusCode).toBe(201);
+    const manualOrder = orderRes.json();
+    manualOrderIds.push(manualOrder.id);
+    expect(manualOrder.fulfillmentMode).toBe('MANUAL');
+
+    const prodAfterOrder = await prisma.product.findUnique({ where: { id: manualProductId } });
+    expect(prodAfterOrder?.manualStockCapacity).toBe(8);
+
+    // 4. Customer reports payment & Admin confirms payment
+    const reportRes = await app.inject({
+      method: 'POST',
+      url: `/api/customer/orders/${manualOrder.id}/report-payment`,
+      headers: { cookie: customerCookie, 'x-csrf-token': customerCsrf },
+      payload: { transactionRef: `FTM${tag}`, note: 'CK manual order' }
+    });
+    expect(reportRes.statusCode).toBe(201);
+    expect(reportRes.json().status).toBe(OrderStatus.PAYMENT_REPORTED);
+
+    const confirmPayRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${manualOrder.id}/confirm-payment`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: { reviewNote: 'Đã nhận tiền đơn manual' }
+    });
+    expect(confirmPayRes.statusCode).toBe(201);
+    expect(confirmPayRes.json().status).toBe(OrderStatus.PAID);
+
+    // 5. Delivery validation: missing proxyLines or wrong count must be rejected
+    const missingLinesRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: {}
+    });
+    expect(missingLinesRes.statusCode).toBe(400);
+
+    const wrongCountRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: { proxyLines: `198.51.100.11:1080:sg_${tag}_1:RealPass!1` }
+    });
+    expect(wrongCountRes.statusCode).toBe(400);
+
+    // 6. Super Admin delivers exact 2 real proxies (IPv4 + IPv6)
+    const realLines = [
+      `198.51.100.11:1080:sg_${tag}_1:RealPass!1`,
+      `[2001:db8:abcd::${tag.slice(-4)}]:1080:sg_${tag}_2:RealPass!2`
+    ].join('\n');
+
+    const deliverRes = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: { proxyLines: realLines, costPriceVnd: 28000 }
+    });
+    expect(deliverRes.statusCode).toBe(201);
+    expect(deliverRes.json().status).toBe(OrderStatus.COMPLETED);
+    expect(deliverRes.json().deliveredCount).toBe(2);
+
+    // Idempotent retry on completed manual order
+    const deliverRetry = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: { proxyLines: realLines }
+    });
+    expect(deliverRetry.statusCode).toBe(201);
+    expect(deliverRetry.json().alreadyQueued).toBe(true);
+
+    // 7. Customer exports SG proxies and receives the exact real credentials
+    const sgExport = await app.inject({
+      method: 'GET',
+      url: '/api/customer/proxies/export?country=SG',
+      headers: { cookie: customerCookie }
+    });
+    expect(sgExport.statusCode).toBe(200);
+    expect(sgExport.body).toContain(`198.51.100.11:1080:sg_${tag}_1:RealPass!1`);
+    expect(sgExport.body).toContain(`[2001:db8:abcd::${tag.slice(-4)}]:1080:sg_${tag}_2:RealPass!2`);
+
+    // 8. Customer orders 3 more (capacity 8 -> 5), then cancels -> capacity restored back to 8
+    const cancelOrderRes = await app.inject({
+      method: 'POST',
+      url: '/api/customer/orders',
+      headers: {
+        cookie: customerCookie,
+        'x-csrf-token': customerCsrf,
+        'idempotency-key': `e2e-manual-cancel-${tag}`
+      },
+      payload: {
+        country: Country.SG,
+        protocol: ProxyProtocol.SOCKS5,
+        proxyType: ProxyType.RESIDENTIAL,
+        quantity: 3,
+        productId: manualProductId
+      }
+    });
+    expect(cancelOrderRes.statusCode).toBe(201);
+    const cancelOrderId = cancelOrderRes.json().id;
+    manualOrderIds.push(cancelOrderId);
+
+    const prodAfterReserve = await prisma.product.findUnique({ where: { id: manualProductId } });
+    expect(prodAfterReserve?.manualStockCapacity).toBe(5);
+
+    const cancelRes = await app.inject({
+      method: 'POST',
+      url: `/api/customer/orders/${cancelOrderId}/cancel`,
+      headers: { cookie: customerCookie, 'x-csrf-token': customerCsrf }
+    });
+    expect(cancelRes.statusCode).toBe(201);
+
+    const prodAfterCancel = await prisma.product.findUnique({ where: { id: manualProductId } });
+    expect(prodAfterCancel?.manualStockCapacity).toBe(8);
   });
 });
