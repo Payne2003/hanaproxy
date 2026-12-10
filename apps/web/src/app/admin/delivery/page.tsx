@@ -24,6 +24,8 @@ interface DeliveryOrder {
   unitCostVnd?: number;
   totalAmountVnd: number;
   fulfillmentMode?: string;
+  proxy6Version?: number | null;
+  fulfillmentError?: string | null;
   status: string;
   paidAt: string | null;
   customer: { email: string; fullName: string };
@@ -35,6 +37,7 @@ export default function AdminDeliveryPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [target, setTarget] = useState<DeliveryOrder | null>(null);
+  const [forceManualModal, setForceManualModal] = useState(false);
   const [submitting, setSubmitting] = useState(false);
 
   // Manual fulfillment modal fields
@@ -59,8 +62,9 @@ export default function AdminDeliveryPage() {
     load();
   }, []);
 
-  const openDeliveryModal = (order: DeliveryOrder) => {
+  const openDeliveryModal = (order: DeliveryOrder, manualOverride = false) => {
     setTarget(order);
+    setForceManualModal(manualOverride);
     setProxyLines('');
     setCostPriceVnd(order.unitCostVnd !== undefined ? String(order.unitCostVnd) : '');
     setExpiresAt('');
@@ -71,7 +75,7 @@ export default function AdminDeliveryPage() {
     .map((l) => l.trim())
     .filter(Boolean).length;
 
-  const isManualTarget = target?.fulfillmentMode === 'MANUAL';
+  const isManualTarget = target?.fulfillmentMode === 'MANUAL' || forceManualModal;
 
   useEffect(() => {
     if (!isManualTarget) return;
@@ -100,7 +104,7 @@ export default function AdminDeliveryPage() {
     if (!target) return;
     setSubmitting(true);
     try {
-      if (target.fulfillmentMode === 'MANUAL') {
+      if (isManualTarget) {
         const payload: { proxyLines: string; costPriceVnd?: number; expiresAt?: string } = {
           proxyLines
         };
@@ -124,13 +128,16 @@ export default function AdminDeliveryPage() {
       } else {
         await apiFetch(`/api/admin/orders/${target.id}/confirm-delivery`, { method: 'POST' });
         toast(
-          `Đã xác nhận giao Proxy cho đơn ${target.orderCode}! Worker order-delivery đang bàn giao nguyên tử.`,
+          target.fulfillmentMode === 'PROXY6'
+            ? `Đã gửi yêu cầu mua & giao tự động qua Proxy6.net cho đơn ${target.orderCode}!`
+            : `Đã xác nhận giao Proxy cho đơn ${target.orderCode}! Worker order-delivery đang bàn giao nguyên tử.`,
           'success'
         );
       }
       setTarget(null);
+      setForceManualModal(false);
       setProxyLines('');
-      window.setTimeout(load, 600);
+      window.setTimeout(load, 700);
     } catch (err) {
       toast(err instanceof Error ? err.message : 'Giao proxy thất bại', 'error');
     } finally {
@@ -141,7 +148,7 @@ export default function AdminDeliveryPage() {
   return (
     <AdminShell
       title="Xác nhận giao Proxy"
-      subtitle="Các đơn hàng đã xác nhận nhận tiền (PAID) sẵn sàng giao proxy thật trực tiếp hoặc bàn giao từ kho TXT"
+      subtitle="Đơn Proxy6 tự động mua & giao ngay khi duyệt tiền; nếu ví Proxy6 thiếu số dư, đơn sẽ dừng tại đây để bạn nạp ví bấm Mua lại hoặc dán Proxy thật thủ công"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 
@@ -153,7 +160,7 @@ export default function AdminDeliveryPage() {
         ) : orders.length === 0 ? (
           <EmptyState
             title="Không có đơn nào đang chờ giao Proxy"
-            description="Sau khi Super Admin bấm Xác nhận thanh toán ở mục Xác nhận tiền, đơn hàng sẽ xuất hiện tại đây."
+            description="Đơn Proxy6 được tự động mua & giao 1 chạm ngay khi duyệt tiền. Đơn giao thủ công sẽ xuất hiện tại đây sau khi duyệt tiền."
           />
         ) : (
           <div className="table-wrap">
@@ -174,6 +181,7 @@ export default function AdminDeliveryPage() {
               <tbody>
                 {orders.map((o) => {
                   const isManual = o.fulfillmentMode === 'MANUAL';
+                  const isProxy6 = o.fulfillmentMode === 'PROXY6';
                   return (
                     <tr key={o.id}>
                       <td className="mono" style={{ fontWeight: 700 }}>{o.orderCode}</td>
@@ -188,10 +196,19 @@ export default function AdminDeliveryPage() {
                         </span>
                       </td>
                       <td>
-                        {isManual ? (
+                        {isProxy6 ? (
+                          <span className="badge badge-cyan">
+                            Proxy6 API (v{o.proxy6Version || 4})
+                          </span>
+                        ) : isManual ? (
                           <span className="badge badge-amber">Giao thủ công</span>
                         ) : (
                           <span className="badge badge-blue">Từ kho TXT</span>
+                        )}
+                        {o.fulfillmentError && (
+                          <div className="text-xs" style={{ color: 'var(--brand-rose)', marginTop: 4, maxWidth: 240 }}>
+                            Lỗi: {o.fulfillmentError}
+                          </div>
                         )}
                       </td>
                       <td style={{ fontWeight: 700 }}>{o.quantity}</td>
@@ -202,21 +219,36 @@ export default function AdminDeliveryPage() {
                       </td>
                       <td>
                         {o.status === 'PAID' ? (
-                          <button
-                            type="button"
-                            className="btn btn-emerald btn-sm"
-                            onClick={() => openDeliveryModal(o)}
-                          >
-                            {isManual ? (
-                              <>
-                                <KeyRound size={14} /> Nhập Proxy thật &amp; Giao
-                              </>
-                            ) : (
-                              <>
-                                <Truck size={14} /> Xác nhận giao Proxy
-                              </>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                            <button
+                              type="button"
+                              className="btn btn-emerald btn-sm"
+                              onClick={() => openDeliveryModal(o, false)}
+                            >
+                              {isManual ? (
+                                <>
+                                  <KeyRound size={14} /> Nhập Proxy thật &amp; Giao
+                                </>
+                              ) : isProxy6 ? (
+                                <>
+                                  <Truck size={14} /> Mua lại qua Proxy6
+                                </>
+                              ) : (
+                                <>
+                                  <Truck size={14} /> Xác nhận giao Proxy
+                                </>
+                              )}
+                            </button>
+                            {isProxy6 && (
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-sm"
+                                onClick={() => openDeliveryModal(o, true)}
+                              >
+                                <KeyRound size={13} /> Giao tay
+                              </button>
                             )}
-                          </button>
+                          </div>
                         ) : (
                           <span className="badge badge-cyan">
                             <CheckCircle2 size={13} /> Đang bàn giao...
@@ -232,12 +264,22 @@ export default function AdminDeliveryPage() {
         )}
       </div>
 
-      {/* INVENTORY mode confirmation dialog */}
+      {/* INVENTORY / PROXY6 retry confirmation dialog */}
       <ConfirmDialog
         open={Boolean(target) && !isManualTarget}
-        title="Xác nhận giao Proxy cho khách hàng?"
-        description={`Hệ thống sẽ bàn giao nguyên tử ${target?.quantity ?? 0} proxy ${target?.country ?? ''} từ kho giữ chỗ sang tài khoản ${target?.customer.email ?? ''} (đơn ${target?.orderCode ?? ''}). Thao tác này có idempotency key chống giao trùng.`}
-        confirmLabel="Xác nhận giao Proxy"
+        title={
+          target?.fulfillmentMode === 'PROXY6'
+            ? 'Mua tự động & giao đơn hàng qua Proxy6.net?'
+            : 'Xác nhận giao Proxy cho khách hàng?'
+        }
+        description={
+          target?.fulfillmentMode === 'PROXY6'
+            ? `Hệ thống sẽ gọi API Proxy6.net mua ${target?.quantity ?? 0} proxy ${target?.country ?? ''} (v${target?.proxy6Version || 4}) với mã chống mua trùng descr=${target?.orderCode ?? ''} và giao thẳng vào tài khoản ${target?.customer.email ?? ''}.`
+            : `Hệ thống sẽ bàn giao nguyên tử ${target?.quantity ?? 0} proxy ${target?.country ?? ''} từ kho giữ chỗ sang tài khoản ${target?.customer.email ?? ''} (đơn ${target?.orderCode ?? ''}). Thao tác này có idempotency key chống giao trùng.`
+        }
+        confirmLabel={
+          target?.fulfillmentMode === 'PROXY6' ? 'Mua & Giao qua Proxy6' : 'Xác nhận giao Proxy'
+        }
         variant="emerald"
         loading={submitting}
         onConfirm={() => void handleConfirmDelivery()}

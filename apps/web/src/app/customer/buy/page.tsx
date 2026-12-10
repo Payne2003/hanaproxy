@@ -22,11 +22,10 @@ interface ProductItem {
 }
 
 interface CatalogRes {
+  countries?: Array<{ code: string; nameVi: string }>;
   products: ProductItem[];
   checkoutEnabled: boolean;
 }
-
-const COUNTRIES = ['US', 'CA', 'JP', 'SG', 'MX'] as const;
 
 function BuyInner() {
   const router = useRouter();
@@ -66,6 +65,13 @@ function BuyInner() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
+  const availableCountries = Array.from(
+    new Set(
+      (catalog?.products ?? []).length > 0
+        ? (catalog?.products ?? []).map((p) => p.country)
+        : ['US', 'CA', 'JP', 'SG', 'MX']
+    )
+  );
   const countryProducts = (catalog?.products ?? []).filter((p) => p.country === country);
   const activeProduct =
     countryProducts.find((p) => p.id === selectedProductId) || countryProducts[0] || null;
@@ -129,10 +135,11 @@ function BuyInner() {
                 1. Chọn quốc gia
               </div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
-                {COUNTRIES.map((c) => {
+                {availableCountries.map((c) => {
                   const stock = (catalog?.products ?? [])
                     .filter((p) => p.country === c)
                     .reduce((s, p) => s + p.availableStock, 0);
+                  const metaName = catalog?.countries?.find((x) => x.code === c)?.nameVi;
                   return (
                     <button
                       key={c}
@@ -141,7 +148,7 @@ function BuyInner() {
                       className={`btn ${country === c ? 'btn-primary' : 'btn-secondary'}`}
                     >
                       <CountryFlag code={c} size={20} />
-                      <span>{c}</span>
+                      <span>{metaName ? `${c} · ${metaName}` : c}</span>
                       <span className="text-xs" style={{ opacity: 0.85 }}>
                         ({stock})
                       </span>

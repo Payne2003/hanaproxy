@@ -1,9 +1,14 @@
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
-import { COUNTRIES, COUNTRY_LIST, isValidCountryCode } from '@hanaproxy/shared';
-import { Country, ProxyStatus } from '@prisma/client';
+import { BadRequestException, Injectable, NotFoundException, Optional } from '@nestjs/common';
+import {
+  COUNTRY_CODES,
+  getCountryMetadata,
+  isValidCountryCode
+} from '@hanaproxy/shared';
+import { ProxyStatus } from '@prisma/client';
 import fs from 'node:fs/promises';
 import { loadConfig } from '../common/env';
 import { PrismaService } from '../common/prisma.service';
+import { Proxy6Service } from '../common/proxy6.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
 
@@ -28,7 +33,8 @@ export class PublicService {
   constructor(
     private readonly prisma: PrismaService,
     private readonly redis: RedisService,
-    private readonly storage: StorageService
+    private readonly storage: StorageService,
+    @Optional() private readonly proxy6?: Proxy6Service
   ) {}
 
   private async getCachedPublic<T>(key: string, loader: () => Promise<T>, l1TtlMs = 2000, redisTtlSec = 10): Promise<T> {
@@ -143,11 +149,30 @@ export class PublicService {
         countryTotals.set(g.country, (countryTotals.get(g.country) ?? 0) + g._count._all);
       }
 
+      // Resolve cached Proxy6 live counts for distinct (country, proxy6Version) pairs
+      const proxy6Counts = new Map<string, number>();
+      if (this.proxy6) {
+        const uniquePairs = new Set<string>();
+        for (const p of products) {
+          if (p.proxy6Enabled) {
+            uniquePairs.add(`${p.country}:${p.proxy6Version}`);
+          }
+        }
+        for (const pair of uniquePairs) {
+          const [c, vStr] = pair.split(':');
+          const cnt = await this.proxy6.getAvailableCount(c, Number.parseInt(vStr, 10) || 4);
+          proxy6Counts.set(pair, cnt);
+        }
+      }
+
       const enrichedProducts = products.map((p) => {
         const key = `${p.country}:${p.protocol}:${p.proxyType}`;
         const realStock = stockMap.get(key) ?? 0;
-        const manualSlots = p.manualStockCapacity ?? 0;
-        countryTotals.set(p.country, (countryTotals.get(p.country) ?? 0) + manualSlots);
+        const p6Stock = p.proxy6Enabled
+          ? (proxy6Counts.get(`${p.country}:${p.proxy6Version}`) ?? 0)
+          : 0;
+        const extraStock = p.proxy6Enabled ? p6Stock : (p.manualStockCapacity ?? 0);
+        countryTotals.set(p.country, (countryTotals.get(p.country) ?? 0) + extraStock);
         return {
           id: p.id,
           country: p.country,
@@ -155,23 +180,34 @@ export class PublicService {
           slug: p.slug,
           protocol: p.protocol,
           proxyType: p.proxyType,
+          proxy6Enabled: p.proxy6Enabled,
+          proxy6Version: p.proxy6Version,
           durationDays: p.durationDays,
           salePriceVnd: p.salePriceVnd,
           description: p.description,
           features: p.features,
-          availableStock: realStock + manualSlots
+          availableStock: realStock + extraStock
         };
       });
 
-      const countries = COUNTRY_LIST.map((c) => {
-        const countryProducts = enrichedProducts.filter((p) => p.country === c.code);
+      const activeCountrySet = new Set<string>(COUNTRY_CODES);
+      for (const p of enrichedProducts) {
+        activeCountrySet.add(p.country.toUpperCase());
+      }
+      for (const c of countryTotals.keys()) {
+        activeCountrySet.add(c.toUpperCase());
+      }
+
+      const countries = Array.from(activeCountrySet).map((code) => {
+        const meta = getCountryMetadata(code);
+        const countryProducts = enrichedProducts.filter((p) => p.country === code);
         const minPriceVnd =
           countryProducts.length > 0
             ? Math.min(...countryProducts.map((p) => p.salePriceVnd))
             : null;
         return {
-          ...c,
-          availableStock: countryTotals.get(c.code) ?? 0,
+          ...meta,
+          availableStock: countryTotals.get(code) ?? 0,
           minPriceVnd,
           productCount: countryProducts.length
         };
@@ -187,23 +223,22 @@ export class PublicService {
   }
 
   async getCountryDetail(rawCode: string) {
-    const upper = rawCode.toUpperCase();
+    const upper = rawCode.trim().toUpperCase();
     if (!isValidCountryCode(upper)) {
       throw new NotFoundException('COUNTRY_NOT_FOUND');
     }
 
     return this.getCachedPublic(`country:${upper}:v1`, async () => {
-      const countryEnum = upper as Country;
       const now = new Date();
       const [products, stockGroups, paymentStatus] = await Promise.all([
         this.prisma.product.findMany({
-          where: { country: countryEnum, isActive: true },
+          where: { country: upper, isActive: true },
           orderBy: { salePriceVnd: 'asc' }
         }),
         this.prisma.proxyItem.groupBy({
           by: ['protocol', 'proxyType'],
           where: {
-            country: countryEnum,
+            country: upper,
             status: ProxyStatus.AVAILABLE,
             OR: [{ expiresAt: null }, { expiresAt: { gt: now } }]
           },
@@ -212,6 +247,10 @@ export class PublicService {
         this.getPaymentConfigStatus()
       ]);
 
+      if (products.length === 0 && stockGroups.length === 0 && !(COUNTRY_CODES as readonly string[]).includes(upper)) {
+        throw new NotFoundException('COUNTRY_NOT_FOUND');
+      }
+
       const stockMap = new Map<string, number>();
       let totalStock = 0;
       for (const g of stockGroups) {
@@ -219,10 +258,23 @@ export class PublicService {
         totalStock += g._count._all;
       }
 
+      const proxy6Counts = new Map<number, number>();
+      if (this.proxy6) {
+        const versions = new Set<number>();
+        for (const p of products) {
+          if (p.proxy6Enabled) versions.add(p.proxy6Version);
+        }
+        for (const v of versions) {
+          proxy6Counts.set(v, await this.proxy6.getAvailableCount(upper, v));
+        }
+      }
+
       const enrichedProducts = products.map((p) => {
         const realStock = stockMap.get(`${p.protocol}:${p.proxyType}`) ?? 0;
-        const manualSlots = p.manualStockCapacity ?? 0;
-        totalStock += manualSlots;
+        const extraStock = p.proxy6Enabled
+          ? (proxy6Counts.get(p.proxy6Version) ?? 0)
+          : (p.manualStockCapacity ?? 0);
+        totalStock += extraStock;
         return {
           id: p.id,
           country: p.country,
@@ -230,17 +282,19 @@ export class PublicService {
           slug: p.slug,
           protocol: p.protocol,
           proxyType: p.proxyType,
+          proxy6Enabled: p.proxy6Enabled,
+          proxy6Version: p.proxy6Version,
           durationDays: p.durationDays,
           salePriceVnd: p.salePriceVnd,
           description: p.description,
           features: p.features,
-          availableStock: realStock + manualSlots
+          availableStock: realStock + extraStock
         };
       });
 
       return {
         country: {
-          ...COUNTRIES[upper],
+          ...getCountryMetadata(upper),
           availableStock: totalStock
         },
         products: enrichedProducts,

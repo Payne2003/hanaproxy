@@ -5,6 +5,7 @@ import { AuditService } from './common/audit.service';
 import { CryptoService } from './common/crypto.service';
 import { loadConfig } from './common/env';
 import { PrismaService } from './common/prisma.service';
+import { Proxy6Service } from './common/proxy6.service';
 import { RedisService } from './common/redis.service';
 import { StorageService } from './common/storage.service';
 import { QueueProcessors } from './queues/queue.processors';
@@ -18,9 +19,10 @@ async function startWorker() {
   const redis = new RedisService();
   const crypto = new CryptoService();
   const storage = new StorageService();
+  const proxy6 = new Proxy6Service(prisma, crypto, redis);
   const audit = new AuditService(prisma);
   const queues = new QueueService();
-  const processors = new QueueProcessors(prisma, crypto, storage, redis, audit, queues);
+  const processors = new QueueProcessors(prisma, crypto, storage, redis, audit, queues, proxy6);
 
   const connection = { url: cfg.redisUrl, family: 0, maxRetriesPerRequest: null };
   const workers: Worker[] = [];

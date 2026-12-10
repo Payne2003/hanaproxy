@@ -93,13 +93,44 @@ export function CountryFlag({ code, size = 24 }: { code: string; size?: number }
     );
   }
 
-  // MX
+  if (upper === 'MX') {
+    return (
+      <svg width={size} height={h} viewBox="0 0 36 24" aria-label="Mexico" style={{ borderRadius: 3, flexShrink: 0, boxShadow: '0 0 0 1px rgba(15,23,42,0.12)' }}>
+        <rect width="12" height="24" fill="#006847" />
+        <rect x="12" width="12" height="24" fill="#FFFFFF" />
+        <rect x="24" width="12" height="24" fill="#CE1126" />
+        <circle cx="18" cy="12" r="3" fill="#8C5A2B" />
+      </svg>
+    );
+  }
+
+  // Universal fallback for any ISO2 country enabled from Proxy6 (DE, GB, FR, KR, VN, AU, NL, BR, ...)
+  const flagEmoji =
+    /^[A-Z]{2}$/.test(upper)
+      ? String.fromCodePoint(0x1f1e6 + upper.charCodeAt(0) - 65, 0x1f1e6 + upper.charCodeAt(1) - 65)
+      : '🌐';
+
   return (
-    <svg width={size} height={h} viewBox="0 0 36 24" aria-label="Mexico" style={{ borderRadius: 3, flexShrink: 0, boxShadow: '0 0 0 1px rgba(15,23,42,0.12)' }}>
-      <rect width="12" height="24" fill="#006847" />
-      <rect x="12" width="12" height="24" fill="#FFFFFF" />
-      <rect x="24" width="12" height="24" fill="#CE1126" />
-      <circle cx="18" cy="12" r="3" fill="#8C5A2B" />
-    </svg>
+    <span
+      aria-label={upper}
+      title={upper}
+      style={{
+        width: size,
+        height: h,
+        borderRadius: 3,
+        flexShrink: 0,
+        display: 'inline-flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        fontSize: Math.max(10, Math.round(h * 0.72)),
+        fontWeight: 700,
+        lineHeight: 1,
+        background: 'var(--bg-subtle)',
+        color: 'var(--text-primary)',
+        boxShadow: '0 0 0 1px rgba(148,163,184,0.28)'
+      }}
+    >
+      {flagEmoji}
+    </span>
   );
 }

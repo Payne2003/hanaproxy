@@ -1,8 +1,18 @@
 export const COUNTRY_CODES = ['US', 'CA', 'JP', 'SG', 'MX'] as const;
-export type CountryCode = (typeof COUNTRY_CODES)[number];
+export type CoreCountryCode = (typeof COUNTRY_CODES)[number];
+export type CountryCode = string;
+
+export const PROXY6_VERSIONS = [4, 3, 6] as const;
+export type Proxy6Version = (typeof PROXY6_VERSIONS)[number];
+
+export const PROXY6_VERSION_LABELS: Record<number, { short: string; labelVi: string }> = {
+  4: { short: 'IPv4 Riêng', labelVi: 'IPv4 Riêng (Dedicated)' },
+  3: { short: 'IPv4 Shared', labelVi: 'IPv4 Dùng chung (Shared)' },
+  6: { short: 'IPv6', labelVi: 'IPv6 Riêng (/64)' }
+};
 
 export interface CountryMetadata {
-  code: CountryCode;
+  code: string;
   slug: string;
   nameVi: string;
   nameEn: string;
@@ -13,7 +23,7 @@ export interface CountryMetadata {
   useCasesVi: string[];
 }
 
-export const COUNTRIES: Record<CountryCode, CountryMetadata> = {
+export const COUNTRIES: Record<string, CountryMetadata> = {
   US: {
     code: 'US',
     slug: 'us',
@@ -98,6 +108,54 @@ export const COUNTRIES: Record<CountryCode, CountryMetadata> = {
 
 export const COUNTRY_LIST: CountryMetadata[] = COUNTRY_CODES.map((c) => COUNTRIES[c]);
 
+const regionNamesVi =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['vi'], { type: 'region' })
+    : null;
+const regionNamesEn =
+  typeof Intl !== 'undefined' && typeof Intl.DisplayNames === 'function'
+    ? new Intl.DisplayNames(['en'], { type: 'region' })
+    : null;
+
+export function getCountryMetadata(code: string): CountryMetadata {
+  const upper = code.trim().toUpperCase();
+  if (COUNTRIES[upper]) {
+    return COUNTRIES[upper];
+  }
+  let nameVi = upper;
+  let nameEn = upper;
+  try {
+    nameVi = regionNamesVi?.of(upper) || upper;
+    nameEn = regionNamesEn?.of(upper) || upper;
+  } catch {
+    // keep ISO2 fallback
+  }
+  return {
+    code: upper,
+    slug: upper.toLowerCase(),
+    nameVi,
+    nameEn,
+    region: 'Quốc tế',
+    cityHubs: [nameEn],
+    latencyLabel: 'Hạ tầng Datacenter Quốc tế',
+    descriptionVi: `Proxy tĩnh ${nameVi} (${upper}) tốc độ cao, hỗ trợ HTTP/HTTPS và SOCKS5 với xác thực Username/Password riêng biệt.`,
+    useCasesVi: [
+      `Truy cập và kiểm thử dịch vụ bản địa tại ${nameVi}`,
+      'Quản trị tài khoản và tự động hóa trình duyệt an toàn',
+      'Đường truyền ổn định, xuất danh sách TXT một chạm'
+    ]
+  };
+}
+
+export function countryCodeToFlagEmoji(code: string): string {
+  const upper = code.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(upper)) return '🌐';
+  return String.fromCodePoint(
+    0x1f1e6 + upper.charCodeAt(0) - 65,
+    0x1f1e6 + upper.charCodeAt(1) - 65
+  );
+}
+
 export const PROXY_PROTOCOLS = ['HTTP', 'HTTPS', 'SOCKS5'] as const;
 export type ProxyProtocol = (typeof PROXY_PROTOCOLS)[number];
 
@@ -133,8 +191,8 @@ export const QUEUE_NAMES = {
 
 export const ALL_QUEUE_NAMES = Object.values(QUEUE_NAMES);
 
-export function isValidCountryCode(value: string): value is CountryCode {
-  return (COUNTRY_CODES as readonly string[]).includes(value.toUpperCase());
+export function isValidCountryCode(value: string): boolean {
+  return /^[A-Z]{2}$/.test(value.trim().toUpperCase());
 }
 
 export function formatVnd(amount: number): string {

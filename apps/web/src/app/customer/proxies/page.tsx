@@ -84,6 +84,9 @@ export default function CustomerProxiesPage() {
   };
 
   const filtered = proxies.filter((p) => countryFilter === 'ALL' || p.country === countryFilter);
+  const ownedCountries = Array.from(
+    new Set(['US', 'CA', 'JP', 'SG', 'MX', ...proxies.map((p) => p.country)])
+  );
 
   return (
     <CustomerShell
@@ -103,7 +106,7 @@ export default function CustomerProxiesPage() {
         }}
       >
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-          {['ALL', 'US', 'CA', 'JP', 'SG', 'MX'].map((c) => (
+          {['ALL', ...ownedCountries].map((c) => (
             <button
               key={c}
               type="button"

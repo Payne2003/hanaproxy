@@ -16,7 +16,6 @@ import {
 } from '@nestjs/common';
 import {
   AccountStatus,
-  Country,
   OrderStatus,
   PaymentSubmissionStatus,
   ProxyProtocol,
@@ -39,8 +38,14 @@ import type { AuthenticatedContext } from '../auth/auth.service';
 import { QueueService } from '../queues/queue.service';
 import { AdminService } from './admin.service';
 
+const iso2Schema = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .refine((v) => /^[A-Z]{2}$/.test(v), 'INVALID_COUNTRY');
+
 const createProductSchema = z.object({
-  country: z.nativeEnum(Country),
+  country: iso2Schema,
   name: z.string().trim().min(2).max(120),
   slug: z.string().trim().regex(/^[a-z0-9-]+$/).min(2).max(80),
   protocol: z.nativeEnum(ProxyProtocol),
@@ -49,6 +54,8 @@ const createProductSchema = z.object({
   costPriceVnd: z.number().int().min(0),
   salePriceVnd: z.number().int().min(1000),
   manualStockCapacity: z.number().int().min(0).max(100000).optional(),
+  proxy6Enabled: z.boolean().optional(),
+  proxy6Version: z.union([z.literal(3), z.literal(4), z.literal(6)]).optional(),
   description: z.string().trim().min(5).max(1000),
   features: z.array(z.string().trim().min(1).max(120)).optional(),
   isActive: z.boolean().optional()
@@ -74,6 +81,11 @@ const paymentSettingsSchema = z.object({
   bankAccountHolder: z.string().trim().min(2).max(120),
   paymentInstructions: z.string().trim().min(5).max(1000),
   reservationTtlMinutes: z.number().int().min(5).max(180),
+  mfaCode: z.string().trim().optional()
+});
+
+const proxy6KeySchema = z.object({
+  apiKey: z.string().trim().max(200),
   mfaCode: z.string().trim().optional()
 });
 
@@ -133,14 +145,15 @@ export class AdminController {
   // ===== INVENTORY =====
   @Get('inventory')
   async listInventory(
-    @Query('country') country?: Country,
+    @Query('country') country?: string,
     @Query('status') status?: ProxyStatus,
     @Query('protocol') protocol?: ProxyProtocol,
     @Query('page') page?: string,
     @Query('pageSize') pageSize?: string
   ) {
+    const normCountry = country?.trim().toUpperCase();
     return this.adminService.listInventory({
-      country: country && Object.values(Country).includes(country) ? country : undefined,
+      country: normCountry && /^[A-Z]{2}$/.test(normCountry) ? normCountry : undefined,
       status: status && Object.values(ProxyStatus).includes(status) ? status : undefined,
       protocol: protocol && Object.values(ProxyProtocol).includes(protocol) ? protocol : undefined,
       page: page ? Number.parseInt(page, 10) : 1,
@@ -209,14 +222,14 @@ export class AdminController {
 
     if (!fileBuffer) throw new BadRequestException('TXT_FILE_REQUIRED');
 
-    const country = fields.country?.toUpperCase() as Country;
+    const country = (fields.country || '').trim().toUpperCase();
     const protocol = (fields.protocol?.toUpperCase() || 'HTTP') as ProxyProtocol;
     const proxyType = (fields.proxyType?.toUpperCase() || 'DATACENTER') as ProxyType;
     const costPriceVnd = Number.parseInt(fields.costPriceVnd || '0', 10);
     const salePriceVnd = Number.parseInt(fields.salePriceVnd || '0', 10);
     const expiresAt = fields.expiresAt ? new Date(fields.expiresAt) : null;
 
-    if (!Object.values(Country).includes(country)) {
+    if (!/^[A-Z]{2}$/.test(country)) {
       throw new BadRequestException('INVALID_COUNTRY');
     }
     if (!Object.values(ProxyProtocol).includes(protocol)) {
@@ -280,12 +293,13 @@ export class AdminController {
   async confirmPayment(
     @CurrentAuth() auth: AuthenticatedContext,
     @Param('id') id: string,
-    @Body() body: { reviewNote?: string } | undefined,
+    @Body() body: { reviewNote?: string; autoDeliver?: boolean } | undefined,
     @Req() req: FastifyRequest
   ) {
     return this.adminService.confirmOrderPayment(auth, id, body?.reviewNote, {
       ipAddress: req.ip,
-      userAgent: String(req.headers['user-agent'] ?? '')
+      userAgent: String(req.headers['user-agent'] ?? ''),
+      autoDeliver: body?.autoDeliver
     });
   }
 
@@ -461,6 +475,54 @@ export class AdminController {
       ipAddress: req.ip,
       userAgent: String(req.headers['user-agent'] ?? '')
     });
+  }
+
+  // ===== PROXY6.NET SUPPLIER API =====
+  @Get('settings/proxy6')
+  async getProxy6Settings(@Res({ passthrough: true }) reply: FastifyReply) {
+    reply.header('Cache-Control', 'no-store, private');
+    return this.adminService.getProxy6Settings();
+  }
+
+  @Put('settings/proxy6')
+  async updateProxy6Settings(
+    @CurrentAuth() auth: AuthenticatedContext,
+    @Headers('x-mfa-code') headerMfaCode: string | undefined,
+    @Body() body: unknown,
+    @Req() req: FastifyRequest
+  ) {
+    const parsed = proxy6KeySchema.safeParse(body);
+    if (!parsed.success) {
+      throw new BadRequestException(parsed.error.issues[0]?.message ?? 'INVALID_PROXY6_SETTINGS');
+    }
+    return this.adminService.updateProxy6ApiKey(
+      auth,
+      { apiKey: parsed.data.apiKey, mfaCode: headerMfaCode || parsed.data.mfaCode },
+      {
+        ipAddress: req.ip,
+        userAgent: String(req.headers['user-agent'] ?? '')
+      }
+    );
+  }
+
+  @Get('proxy6/countries')
+  async getProxy6Countries(@Query('version') version?: string) {
+    const ver = version ? Number.parseInt(version, 10) : 4;
+    return this.adminService.getProxy6Countries(ver);
+  }
+
+  @Get('proxy6/quote')
+  async getProxy6Quote(
+    @Query('country') country?: string,
+    @Query('version') version?: string,
+    @Query('periodDays') periodDays?: string
+  ) {
+    if (!country) throw new BadRequestException('COUNTRY_REQUIRED');
+    return this.adminService.getProxy6CountAndPrice(
+      country,
+      version ? Number.parseInt(version, 10) : 4,
+      periodDays ? Number.parseInt(periodDays, 10) : 30
+    );
   }
 
   // ===== AUDIT & SECURITY =====

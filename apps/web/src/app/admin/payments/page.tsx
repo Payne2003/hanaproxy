@@ -28,6 +28,8 @@ interface AdminPaymentRow {
     country: string;
     quantity: number;
     totalAmountVnd: number;
+    fulfillmentMode?: string;
+    proxy6Version?: number | null;
     status: string;
   };
 }
@@ -61,11 +63,22 @@ export default function AdminPaymentsPage() {
     if (!confirmTarget) return;
     setSubmitting(true);
     try {
-      await apiFetch(`/api/admin/orders/${confirmTarget.order.id}/confirm-payment`, {
-        method: 'POST',
-        body: JSON.stringify({ reviewNote: 'Super Admin đã đối soát tiền thực tế trong ngân hàng' })
-      });
-      toast(`Đã xác nhận thanh toán cho đơn ${confirmTarget.order.orderCode}`, 'success');
+      const res = await apiFetch<{ autoDispatch?: boolean; fulfillmentMode?: string }>(
+        `/api/admin/orders/${confirmTarget.order.id}/confirm-payment`,
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            reviewNote: 'Super Admin đã đối soát tiền thực tế trong ngân hàng',
+            autoDeliver: true
+          })
+        }
+      );
+      toast(
+        res.autoDispatch
+          ? `Đã xác nhận tiền & tự động gọi ${res.fulfillmentMode === 'PROXY6' ? 'Proxy6.net API' : 'kho TXT'} giao ngay cho đơn ${confirmTarget.order.orderCode}!`
+          : `Đã xác nhận thanh toán đơn ${confirmTarget.order.orderCode}. Mở mục Xác nhận giao Proxy để dán Proxy thật.`,
+        'success'
+      );
       setConfirmTarget(null);
       load();
     } catch (err) {
@@ -97,8 +110,8 @@ export default function AdminPaymentsPage() {
 
   return (
     <AdminShell
-      title="Xác nhận Thanh toán thủ công"
-      subtitle="Kiểm tra tiền thực tế trong tài khoản ngân hàng rồi bấm Xác nhận thanh toán"
+      title="Xác nhận Thanh toán & Giao tự động 1 chạm"
+      subtitle="Kiểm tra tiền về MB Bank rồi bấm Xác nhận: đơn Proxy6.net và Kho TXT sẽ tự động mua & giao ngay lập tức cho khách"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 
@@ -119,6 +132,7 @@ export default function AdminPaymentsPage() {
                 <tr>
                   <th>Mã đơn</th>
                   <th>Khách hàng</th>
+                  <th>Nguồn giao</th>
                   <th>Nội dung CK</th>
                   <th>Số tiền</th>
                   <th>Mã GD / Ghi chú</th>
@@ -135,6 +149,17 @@ export default function AdminPaymentsPage() {
                     <td>
                       <div style={{ fontWeight: 600 }}>{p.customer.fullName}</div>
                       <div className="text-xs text-muted">{p.customer.email}</div>
+                    </td>
+                    <td>
+                      {p.order.fulfillmentMode === 'PROXY6' ? (
+                        <span className="badge badge-cyan">
+                          Proxy6 API (v{p.order.proxy6Version || 4})
+                        </span>
+                      ) : p.order.fulfillmentMode === 'MANUAL' ? (
+                        <span className="badge badge-amber">Giao thủ công</span>
+                      ) : (
+                        <span className="badge badge-blue">Kho TXT</span>
+                      )}
                     </td>
                     <td className="mono" style={{ fontWeight: 700, color: 'var(--brand-emerald)' }}>
                       {p.order.transferContent}
@@ -170,7 +195,12 @@ export default function AdminPaymentsPage() {
                             className="btn btn-emerald btn-sm"
                             onClick={() => setConfirmTarget(p)}
                           >
-                            <CheckCircle2 size={14} /> Xác nhận thanh toán
+                            <CheckCircle2 size={14} />{' '}
+                            {p.order.fulfillmentMode === 'PROXY6'
+                              ? 'Duyệt & Mua Proxy6 ngay'
+                              : p.order.fulfillmentMode === 'INVENTORY'
+                                ? 'Duyệt & Giao ngay'
+                                : 'Xác nhận thanh toán'}
                           </button>
                           <button
                             type="button"
@@ -193,8 +223,16 @@ export default function AdminPaymentsPage() {
       <ConfirmDialog
         open={Boolean(confirmTarget)}
         title="Xác nhận đã nhận đủ tiền?"
-        description={`Xác nhận bạn đã kiểm tra tài khoản ngân hàng và nhận đủ ${confirmTarget ? formatVnd(confirmTarget.order.totalAmountVnd) : ''} với nội dung ${confirmTarget?.order.transferContent ?? ''} cho đơn ${confirmTarget?.order.orderCode ?? ''}. Sau bước này, đơn chuyển sang Đã thanh toán và sẵn sàng giao proxy.`}
-        confirmLabel="Xác nhận thanh toán"
+        description={
+          confirmTarget?.order.fulfillmentMode === 'PROXY6'
+            ? `Xác nhận bạn đã nhận đủ ${formatVnd(confirmTarget.order.totalAmountVnd)} (${confirmTarget.order.transferContent}) cho đơn ${confirmTarget.order.orderCode}. Hệ thống sẽ TỰ ĐỘNG gọi API Proxy6.net mua ${confirmTarget.order.quantity} proxy (${confirmTarget.order.country}) và giao ngay cho khách hàng chỉ với 1 chạm này!`
+            : `Xác nhận bạn đã kiểm tra tài khoản ngân hàng và nhận đủ ${confirmTarget ? formatVnd(confirmTarget.order.totalAmountVnd) : ''} với nội dung ${confirmTarget?.order.transferContent ?? ''} cho đơn ${confirmTarget?.order.orderCode ?? ''}.`
+        }
+        confirmLabel={
+          confirmTarget?.order.fulfillmentMode === 'PROXY6'
+            ? 'Xác nhận tiền & Mua tự động Proxy6'
+            : 'Xác nhận thanh toán'
+        }
         variant="emerald"
         loading={submitting}
         onConfirm={() => void handleConfirmPayment()}

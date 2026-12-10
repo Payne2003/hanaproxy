@@ -148,19 +148,29 @@ export default function AdminImportPage() {
             </div>
 
             <div className="field">
-              <label className="label" htmlFor="imp-country">Quốc gia nhập kho</label>
-              <select
+              <label className="label" htmlFor="imp-country">Quốc gia nhập kho (Mã ISO2, VD: US, JP, DE, GB)</label>
+              <input
                 id="imp-country"
-                className="select"
+                className="input mono"
+                maxLength={2}
+                style={{ textTransform: 'uppercase' }}
+                list="import-iso2-list"
                 value={country}
-                onChange={(e) => setCountry(e.target.value)}
-              >
+                onChange={(e) => setCountry(e.target.value.toUpperCase())}
+                required
+              />
+              <datalist id="import-iso2-list">
                 <option value="US">US — Hoa Kỳ</option>
                 <option value="CA">CA — Canada</option>
                 <option value="JP">JP — Nhật Bản</option>
                 <option value="SG">SG — Singapore</option>
                 <option value="MX">MX — Mexico</option>
-              </select>
+                <option value="DE">DE — Đức</option>
+                <option value="GB">GB — Vương quốc Anh</option>
+                <option value="FR">FR — Pháp</option>
+                <option value="NL">NL — Hà Lan</option>
+                <option value="KR">KR — Hàn Quốc</option>
+              </datalist>
             </div>
 
             <div className="field">

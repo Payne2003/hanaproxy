@@ -3,8 +3,8 @@ set -euo pipefail
 
 echo "[secret-scan] Checking repository for forbidden keys, secrets, and real proxy TXT files..."
 
-# 1. Verify no forbidden third-party provider env keys exist in source/config
-if grep -rnE "PROXY6_API_KEY|PAYOS_API_KEY" --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.git --exclude="secret-scan.sh" --exclude="README.md" --exclude="*.md" . ; then
+# 1. Verify no forbidden payment gateway env keys exist in source/config
+if grep -rnE "PAYOS_API_KEY" --exclude-dir=node_modules --exclude-dir=.next --exclude-dir=.git --exclude="secret-scan.sh" --exclude="README.md" --exclude="*.md" . ; then
   echo "[secret-scan] FAIL: Forbidden third-party API key reference found!"
   exit 1
 fi

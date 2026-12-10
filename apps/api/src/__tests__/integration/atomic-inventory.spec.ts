@@ -1,4 +1,4 @@
-import { Country, OrderStatus, ProxyProtocol, ProxyStatus, ProxyType } from '@prisma/client';
+import { OrderStatus, ProxyProtocol, ProxyStatus, ProxyType } from '@prisma/client';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { AuditService } from '../../common/audit.service';
 import { CryptoService } from '../../common/crypto.service';
@@ -66,7 +66,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
     // Clear any existing AVAILABLE US SOCKS5 MOBILE proxies used for isolated test bucket
     await prisma.proxyItem.deleteMany({
       where: {
-        country: Country.US,
+        country: 'US',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.MOBILE
       }
@@ -74,7 +74,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
 
     // Insert EXACTLY 10 proxies into isolated bucket (US / SOCKS5 / MOBILE)
     const proxies = Array.from({ length: 10 }).map((_, i) => ({
-      country: Country.US,
+      country: 'US',
       host: `198.51.100.${i + 10}`,
       port: 10800 + i,
       ipVersion: 4,
@@ -111,7 +111,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
   afterAll(async () => {
     await prisma.proxyItem.deleteMany({
       where: {
-        country: Country.US,
+        country: 'US',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.MOBILE
       }
@@ -133,7 +133,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
         customerService.createOrder(
           userId,
           {
-            country: Country.US,
+            country: 'US',
             protocol: ProxyProtocol.SOCKS5,
             proxyType: ProxyType.MOBILE,
             quantity: 1,
@@ -158,7 +158,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
 
     const remainingAvailable = await prisma.proxyItem.count({
       where: {
-        country: Country.US,
+        country: 'US',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.MOBILE,
         status: ProxyStatus.AVAILABLE
@@ -166,7 +166,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
     });
     const reservedCount = await prisma.proxyItem.count({
       where: {
-        country: Country.US,
+        country: 'US',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.MOBILE,
         status: ProxyStatus.RESERVED
@@ -182,7 +182,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
       const replay = await customerService.createOrder(
         firstSuccess.value.customerId,
         {
-          country: Country.US,
+          country: 'US',
           protocol: ProxyProtocol.SOCKS5,
           proxyType: ProxyType.MOBILE,
           quantity: 1,
@@ -205,7 +205,7 @@ describe('Atomic Inventory Allocation (100 concurrent buyers vs 10 US proxies)',
 
       const availableAfterExpire = await prisma.proxyItem.count({
         where: {
-          country: Country.US,
+          country: 'US',
           protocol: ProxyProtocol.SOCKS5,
           proxyType: ProxyType.MOBILE,
           status: ProxyStatus.AVAILABLE

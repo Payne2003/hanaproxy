@@ -1,10 +1,12 @@
 import type { NestFastifyApplication } from '@nestjs/platform-fastify';
-import { Country, OrderStatus, ProxyProtocol, ProxyType, UserRole } from '@prisma/client';
+import { OrderStatus, ProxyProtocol, ProxyType, UserRole } from '@prisma/client';
+import http from 'node:http';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createApiApp } from '../../bootstrap';
 import { AuditService } from '../../common/audit.service';
 import { CryptoService } from '../../common/crypto.service';
 import { PrismaService } from '../../common/prisma.service';
+import { Proxy6Service } from '../../common/proxy6.service';
 import { RedisService } from '../../common/redis.service';
 import { StorageService } from '../../common/storage.service';
 import { QueueProcessors } from '../../queues/queue.processors';
@@ -27,6 +29,9 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
   let crypto: CryptoService;
   let storage: StorageService;
   let processors: QueueProcessors;
+  let mockProxy6Server: http.Server;
+  let buyCallCount = 0;
+  const purchasedByDescr = new Map<string, Array<Record<string, unknown>>>();
 
   const tag = `e2e_${Date.now()}`;
   const testSecret = process.env.TEST_AUTH_SECRET || 'hanaproxy_test_secret_local';
@@ -40,9 +45,119 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
   let batchId = '';
   let orderId = '';
   let manualProductId = '';
+  let proxy6ProductId = '';
   const manualOrderIds: string[] = [];
 
   beforeAll(async () => {
+    // Start local mock Proxy6 API server adhering strictly to https://proxy6.net/developers
+    mockProxy6Server = http.createServer((req, res) => {
+      const parsed = new URL(req.url || '/', 'http://127.0.0.1');
+      const parts = parsed.pathname.split('/').filter(Boolean); // ['api', key, method?]
+      const key = parts[1];
+      const method = parts[2] || '';
+
+      res.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (key !== 'p6_test_valid_key') {
+        res.end(JSON.stringify({ status: 'no', error_id: 100, error: 'Error key' }));
+        return;
+      }
+
+      if (!method) {
+        res.end(JSON.stringify({ status: 'yes', user_id: '777', balance: '125.50', currency: 'USD' }));
+        return;
+      }
+      if (method === 'getcountry') {
+        res.end(
+          JSON.stringify({
+            status: 'yes',
+            user_id: '777',
+            balance: '125.50',
+            currency: 'USD',
+            list: ['us', 'de', 'gb', 'jp', 'sg', 'fr']
+          })
+        );
+        return;
+      }
+      if (method === 'getcount') {
+        res.end(
+          JSON.stringify({
+            status: 'yes',
+            user_id: '777',
+            balance: '125.50',
+            currency: 'USD',
+            count: 240
+          })
+        );
+        return;
+      }
+      if (method === 'getproxy') {
+        const descr = parsed.searchParams.get('descr') || '';
+        const list = descr ? purchasedByDescr.get(descr) || [] : [];
+        res.end(
+          JSON.stringify({
+            status: 'yes',
+            user_id: '777',
+            balance: '125.50',
+            currency: 'USD',
+            list_count: list.length,
+            list
+          })
+        );
+        return;
+      }
+      if (method === 'buy') {
+        buyCallCount++;
+        const count = Number.parseInt(parsed.searchParams.get('count') || '1', 10);
+        const version = parsed.searchParams.get('version') || '4';
+        const country = parsed.searchParams.get('country') || 'de';
+        const type = parsed.searchParams.get('type') || 'http';
+        const descr = parsed.searchParams.get('descr') || '';
+        const unixEnd = Math.floor(Date.now() / 1000) + 30 * 86400;
+
+        const items = Array.from({ length: count }).map((_, idx) => ({
+          id: `${9000 + buyCallCount * 10 + idx}`,
+          version,
+          ip: `185.199.108.${20 + idx}`,
+          host: `185.199.108.${20 + idx}`,
+          port: String(7500 + idx),
+          user: `p6_${country}_${idx}`,
+          pass: `P6RealSecret!${idx}`,
+          type,
+          country,
+          date: '2026-12-09 10:00:00',
+          date_end: '2027-01-08 10:00:00',
+          unixtime: Math.floor(Date.now() / 1000),
+          unixtime_end: unixEnd,
+          descr,
+          active: '1'
+        }));
+        if (descr) {
+          purchasedByDescr.set(descr, items);
+        }
+        res.end(
+          JSON.stringify({
+            status: 'yes',
+            user_id: '777',
+            balance: '121.90',
+            currency: 'USD',
+            order_id: 555001 + buyCallCount,
+            count,
+            price: 3.6,
+            period: Number.parseInt(parsed.searchParams.get('period') || '30', 10),
+            country,
+            list: items
+          })
+        );
+        return;
+      }
+
+      res.end(JSON.stringify({ status: 'no', error_id: 110, error: 'Error method' }));
+    });
+
+    await new Promise<void>((resolve) => mockProxy6Server.listen(0, '127.0.0.1', resolve));
+    const p6Port = (mockProxy6Server.address() as { port: number }).port;
+    process.env.PROXY6_API_BASE_URL = `http://127.0.0.1:${p6Port}/api`;
+
     process.env.TEST_AUTH_SECRET = testSecret;
     app = await createApiApp();
     await app.init();
@@ -54,7 +169,8 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     const redis = app.get(RedisService);
     const audit = app.get(AuditService);
     const queues = app.get(QueueService);
-    processors = new QueueProcessors(prisma, crypto, storage, redis, audit, queues);
+    const proxy6 = app.get(Proxy6Service);
+    processors = new QueueProcessors(prisma, crypto, storage, redis, audit, queues, proxy6);
 
     // Setup Admin with MFA
     const admRes = await app.inject({
@@ -125,13 +241,21 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     if (manualProductId) {
       await prisma.product.deleteMany({ where: { id: manualProductId } });
     }
+    if (proxy6ProductId) {
+      await prisma.product.deleteMany({ where: { id: proxy6ProductId } });
+    }
     if (orderId) {
       await prisma.order.deleteMany({ where: { id: orderId } });
     }
+    await prisma.paymentConfig.updateMany({
+      where: { id: 'default' },
+      data: { proxy6ApiKeyEncrypted: null }
+    });
     await prisma.user.deleteMany({
       where: { email: { in: [`${tag}_admin@example.test`, `${tag}_customer@example.test`] } }
     });
     await app.close();
+    await new Promise<void>((resolve) => mockProxy6Server.close(() => resolve()));
   });
 
   it('executes complete flow: TXT Import -> Customer Order -> QR Payment Report -> Manual Confirm -> Atomic Delivery -> Customer Export', async () => {
@@ -161,7 +285,7 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
       payload: {
         content: txtContent,
         fileName: 'jp-proxies.txt',
-        country: Country.JP,
+        country: 'JP',
         protocol: ProxyProtocol.HTTPS,
         proxyType: ProxyType.ISP,
         costPriceVnd: 25000,
@@ -191,7 +315,7 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
         'idempotency-key': `e2e-order-${tag}`
       },
       payload: {
-        country: Country.JP,
+        country: 'JP',
         protocol: ProxyProtocol.HTTPS,
         proxyType: ProxyType.ISP,
         quantity: 2
@@ -250,7 +374,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(deliverRes1.json().status).toBe(OrderStatus.DELIVERING);
 
     // Execute worker order-delivery twice to prove retry idempotency
-    // (If a live BullMQ worker container is running, it may have already fulfilled the job in ms)
     const delRun1 = await processors.processOrderDelivery(orderId, adminUserId);
     expect(delRun1.deliveredCount === 2 || delRun1.alreadyCompleted === true).toBe(true);
 
@@ -287,13 +410,12 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
   });
 
   it('executes manual capacity flow: Manual Slot Reservation -> Cancel Restoration -> Admin Real Proxy Injection -> Customer Export', async () => {
-    // 1. Admin creates a product with 10 manual fulfillment slots and 0 pre-imported proxies
     const createProdRes = await app.inject({
       method: 'POST',
       url: '/api/admin/products',
       headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
       payload: {
-        country: Country.SG,
+        country: 'SG',
         name: `SG Manual ${tag}`,
         slug: `sg-manual-${tag}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
         protocol: ProxyProtocol.SOCKS5,
@@ -309,7 +431,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     manualProductId = createProdRes.json().id;
     expect(createProdRes.json().manualStockCapacity).toBe(10);
 
-    // 2. Public catalog reflects availableStock >= 10
     const catalogRes = await app.inject({ method: 'GET', url: '/api/public/catalog' });
     expect(catalogRes.statusCode).toBe(200);
     const catalogProd = catalogRes
@@ -318,7 +439,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(catalogProd).toBeDefined();
     expect(catalogProd.availableStock).toBe(10);
 
-    // 3. Customer orders 2 -> fulfillmentMode = MANUAL, capacity drops 10 -> 8
     const orderRes = await app.inject({
       method: 'POST',
       url: '/api/customer/orders',
@@ -328,7 +448,7 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
         'idempotency-key': `e2e-manual-order-${tag}`
       },
       payload: {
-        country: Country.SG,
+        country: 'SG',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.RESIDENTIAL,
         quantity: 2,
@@ -343,7 +463,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     const prodAfterOrder = await prisma.product.findUnique({ where: { id: manualProductId } });
     expect(prodAfterOrder?.manualStockCapacity).toBe(8);
 
-    // 4. Customer reports payment & Admin confirms payment
     const reportRes = await app.inject({
       method: 'POST',
       url: `/api/customer/orders/${manualOrder.id}/report-payment`,
@@ -362,7 +481,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(confirmPayRes.statusCode).toBe(201);
     expect(confirmPayRes.json().status).toBe(OrderStatus.PAID);
 
-    // 5. Delivery validation: missing proxyLines or wrong count must be rejected
     const missingLinesRes = await app.inject({
       method: 'POST',
       url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
@@ -379,7 +497,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     });
     expect(wrongCountRes.statusCode).toBe(400);
 
-    // 6. Super Admin delivers exact 2 real proxies (IPv4 + IPv6)
     const realLines = [
       `198.51.100.11:1080:sg_${tag}_1:RealPass!1`,
       `[2001:db8:abcd::${tag.slice(-4)}]:1080:sg_${tag}_2:RealPass!2`
@@ -395,7 +512,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(deliverRes.json().status).toBe(OrderStatus.COMPLETED);
     expect(deliverRes.json().deliveredCount).toBe(2);
 
-    // Idempotent retry on completed manual order
     const deliverRetry = await app.inject({
       method: 'POST',
       url: `/api/admin/orders/${manualOrder.id}/confirm-delivery`,
@@ -405,7 +521,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(deliverRetry.statusCode).toBe(201);
     expect(deliverRetry.json().alreadyQueued).toBe(true);
 
-    // 7. Customer exports SG proxies and receives the exact real credentials
     const sgExport = await app.inject({
       method: 'GET',
       url: '/api/customer/proxies/export?country=SG',
@@ -415,7 +530,6 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
     expect(sgExport.body).toContain(`198.51.100.11:1080:sg_${tag}_1:RealPass!1`);
     expect(sgExport.body).toContain(`[2001:db8:abcd::${tag.slice(-4)}]:1080:sg_${tag}_2:RealPass!2`);
 
-    // 8. Customer orders 3 more (capacity 8 -> 5), then cancels -> capacity restored back to 8
     const cancelOrderRes = await app.inject({
       method: 'POST',
       url: '/api/customer/orders',
@@ -425,7 +539,7 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
         'idempotency-key': `e2e-manual-cancel-${tag}`
       },
       payload: {
-        country: Country.SG,
+        country: 'SG',
         protocol: ProxyProtocol.SOCKS5,
         proxyType: ProxyType.RESIDENTIAL,
         quantity: 3,
@@ -448,5 +562,120 @@ describe('E2E Full HanaProxy Business Lifecycle', () => {
 
     const prodAfterCancel = await prisma.product.findUnique({ where: { id: manualProductId } });
     expect(prodAfterCancel?.manualStockCapacity).toBe(8);
+  });
+
+  it('executes Proxy6 1-click flow: MFA Key Setup -> Global Country (DE) Product -> Order -> 1-Click Confirm Payment Auto-Buys & Delivers', async () => {
+    // 1. Admin configures Proxy6 API key with step-up MFA
+    const mfaCode = crypto.generateTotpCode(adminMfaSecret);
+    const saveKeyRes = await app.inject({
+      method: 'PUT',
+      url: '/api/admin/settings/proxy6',
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf, 'x-mfa-code': mfaCode },
+      payload: { apiKey: 'p6_test_valid_key' }
+    });
+    expect(saveKeyRes.statusCode).toBe(200);
+    expect(saveKeyRes.json().connected).toBe(true);
+    expect(saveKeyRes.json().balance).toBe('125.50');
+
+    // 2. Admin discovers available Proxy6 countries via getcountry
+    const countriesRes = await app.inject({
+      method: 'GET',
+      url: '/api/admin/proxy6/countries?version=4',
+      headers: { cookie: adminCookie }
+    });
+    expect(countriesRes.statusCode).toBe(200);
+    const countryCodes = countriesRes.json().countries.map((c: { code: string }) => c.code);
+    expect(countryCodes).toContain('DE');
+
+    // 3. Admin enables a new Germany (DE) IPv4 Dedicated (version=4) SOCKS5 product
+    const createP6Prod = await app.inject({
+      method: 'POST',
+      url: '/api/admin/products',
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: {
+        country: 'DE',
+        name: `Proxy Đức (DE) — IPv4 Riêng ${tag}`,
+        slug: `de-ipv4-socks5-${tag}`.toLowerCase().replace(/[^a-z0-9-]/g, '-'),
+        protocol: ProxyProtocol.SOCKS5,
+        proxyType: ProxyType.DATACENTER,
+        durationDays: 30,
+        costPriceVnd: 35000,
+        salePriceVnd: 69000,
+        proxy6Enabled: true,
+        proxy6Version: 4,
+        description: 'Auto-fulfilled Germany IPv4 via Proxy6'
+      }
+    });
+    expect(createP6Prod.statusCode).toBe(201);
+    proxy6ProductId = createP6Prod.json().id;
+
+    // 4. Public catalog & /api/public/countries/de expose live Proxy6 stock (240)
+    const deDetail = await app.inject({ method: 'GET', url: '/api/public/countries/de' });
+    expect(deDetail.statusCode).toBe(200);
+    expect(deDetail.json().country.code).toBe('DE');
+    expect(deDetail.json().country.availableStock).toBe(240);
+
+    // 5. Customer orders 2 DE proxies -> fulfillmentMode = PROXY6
+    const p6OrderRes = await app.inject({
+      method: 'POST',
+      url: '/api/customer/orders',
+      headers: {
+        cookie: customerCookie,
+        'x-csrf-token': customerCsrf,
+        'idempotency-key': `e2e-p6-order-${tag}`
+      },
+      payload: {
+        productId: proxy6ProductId,
+        country: 'DE',
+        protocol: ProxyProtocol.SOCKS5,
+        proxyType: ProxyType.DATACENTER,
+        quantity: 2
+      }
+    });
+    expect(p6OrderRes.statusCode).toBe(201);
+    const p6Order = p6OrderRes.json();
+    manualOrderIds.push(p6Order.id);
+    expect(p6Order.fulfillmentMode).toBe('PROXY6');
+    expect(p6Order.proxy6Version).toBe(4);
+
+    // 6. Customer reports QR payment
+    const repRes = await app.inject({
+      method: 'POST',
+      url: `/api/customer/orders/${p6Order.id}/report-payment`,
+      headers: { cookie: customerCookie, 'x-csrf-token': customerCsrf },
+      payload: { transactionRef: `FTP6${tag}`, note: 'CK DE Proxy6' }
+    });
+    expect(repRes.statusCode).toBe(201);
+
+    // 7. Super Admin clicks 1-click "Xác nhận thanh toán" -> automatically transitions to DELIVERING!
+    const beforeBuys = buyCallCount;
+    const confirmP6Pay = await app.inject({
+      method: 'POST',
+      url: `/api/admin/orders/${p6Order.id}/confirm-payment`,
+      headers: { cookie: adminCookie, 'x-csrf-token': adminCsrf },
+      payload: { reviewNote: '1-click Proxy6 confirm' }
+    });
+    expect(confirmP6Pay.statusCode).toBe(201);
+    expect(confirmP6Pay.json().autoDispatch).toBe(true);
+    expect(confirmP6Pay.json().status).toBe(OrderStatus.DELIVERING);
+
+    // 8. Worker processes order-delivery (calls Proxy6 /buy once, encrypts & delivers; retry does NOT buy twice!)
+    const run1 = await processors.processOrderDelivery(p6Order.id, adminUserId);
+    expect(run1.deliveredCount === 2 || run1.alreadyCompleted === true).toBe(true);
+    expect(buyCallCount).toBe(beforeBuys + 1);
+
+    const run2 = await processors.processOrderDelivery(p6Order.id, adminUserId);
+    expect(run2.alreadyCompleted).toBe(true);
+    expect(buyCallCount).toBe(beforeBuys + 1);
+
+    // 9. Customer exports DE proxies and receives the exact purchased Proxy6 credentials
+    const deExport = await app.inject({
+      method: 'GET',
+      url: '/api/customer/proxies/export?country=DE',
+      headers: { cookie: customerCookie }
+    });
+    expect(deExport.statusCode).toBe(200);
+    expect(deExport.body).toContain('185.199.108.20:7500:p6_de_0:P6RealSecret!0');
+    expect(deExport.body).toContain('185.199.108.21:7501:p6_de_1:P6RealSecret!1');
   });
 });

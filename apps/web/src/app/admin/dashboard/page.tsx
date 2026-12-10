@@ -48,6 +48,14 @@ interface AdminDashboardRes {
     delayed: number;
   }>;
   paymentConfigured: boolean;
+  proxy6Status?: {
+    configured: boolean;
+    connected: boolean;
+    balance: string | null;
+    currency: string | null;
+    maskedKey: string | null;
+    error: string | null;
+  };
   serverHealth: {
     status: string;
     database: string;
@@ -81,7 +89,7 @@ export default function AdminDashboardPage() {
   return (
     <AdminShell
       title="Admin Dashboard"
-      subtitle="Giám sát tồn kho 5 quốc gia, doanh thu, giá vốn, lợi nhuận gộp, hàng đợi BullMQ và sức khỏe hệ thống"
+      subtitle="Giám sát tồn kho đa quốc gia, kết nối Proxy6.net, doanh thu, lợi nhuận gộp, hàng đợi BullMQ và sức khỏe hệ thống"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 
@@ -107,6 +115,22 @@ export default function AdminDashboardPage() {
                   <strong>Chưa cấu hình QR ngân hàng thanh toán.</strong> Checkout sản xuất đang được vô hiệu hóa để không dùng QR giả.{' '}
                   <Link href="/admin/settings" style={{ textDecoration: 'underline', fontWeight: 700 }}>
                     Cấu hình ngay tại Admin Settings →
+                  </Link>
+                </div>
+              </div>
+            )}
+
+            {data.proxy6Status?.connected && (
+              <div className="alert alert-success">
+                <CheckCircle2 size={20} color="var(--brand-emerald)" style={{ flexShrink: 0 }} />
+                <div style={{ flex: 1 }} className="text-sm">
+                  <strong>Proxy6.net API đang trực tuyến ({data.proxy6Status.maskedKey})</strong> — Số dư ví đại lý:{' '}
+                  <strong style={{ color: 'var(--brand-emerald)' }}>
+                    {data.proxy6Status.balance} {data.proxy6Status.currency}
+                  </strong>
+                  . Các gói bật Proxy6 sẽ tự động mua &amp; giao 1 chạm khi bạn duyệt tiền.{' '}
+                  <Link href="/admin/products" style={{ textDecoration: 'underline', fontWeight: 700 }}>
+                    Quản lý gói Proxy6 →
                   </Link>
                 </div>
               </div>

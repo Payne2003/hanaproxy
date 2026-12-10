@@ -3,11 +3,11 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
-  NotFoundException
+  NotFoundException,
+  Optional
 } from '@nestjs/common';
-import { formatProxyLine } from '@hanaproxy/shared';
+import { formatProxyLine, isValidCountryCode } from '@hanaproxy/shared';
 import {
-  Country,
   OrderStatus,
   PaymentSubmissionStatus,
   ProxyProtocol,
@@ -19,6 +19,7 @@ import crypto from 'node:crypto';
 import { AuditService } from '../common/audit.service';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../common/prisma.service';
+import { Proxy6Service } from '../common/proxy6.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
 import { PublicService } from '../public/public.service';
@@ -26,7 +27,7 @@ import { QueueService } from '../queues/queue.service';
 
 export interface CreateOrderInput {
   productId?: string;
-  country: Country;
+  country: string;
   protocol: ProxyProtocol;
   proxyType: ProxyType;
   quantity: number;
@@ -42,7 +43,8 @@ export class CustomerService {
     private readonly storage: StorageService,
     private readonly audit: AuditService,
     private readonly publicService: PublicService,
-    private readonly queues: QueueService
+    private readonly queues: QueueService,
+    @Optional() private readonly proxy6?: Proxy6Service
   ) {}
 
   async getDashboard(userId: string) {
@@ -123,8 +125,8 @@ export class CustomerService {
 
   /**
    * Atomically reserves `quantity` AVAILABLE proxies using PostgreSQL
-   * row-level locks (`FOR UPDATE SKIP LOCKED`) so concurrent buyers can
-   * NEVER oversell inventory or drive stock negative.
+   * row-level locks (`FOR UPDATE SKIP LOCKED`), or routes to live Proxy6 API
+   * (`fulfillmentMode = 'PROXY6'`) / manual capacity (`fulfillmentMode = 'MANUAL'`).
    */
   async createOrder(
     userId: string,
@@ -133,6 +135,11 @@ export class CustomerService {
   ) {
     if (!Number.isInteger(input.quantity) || input.quantity < 1 || input.quantity > 500) {
       throw new BadRequestException('INVALID_QUANTITY');
+    }
+
+    const inputCountry = input.country.trim().toUpperCase();
+    if (!isValidCountryCode(inputCountry)) {
+      throw new BadRequestException('INVALID_COUNTRY');
     }
 
     // Check idempotency first
@@ -161,7 +168,7 @@ export class CustomerService {
       ? await this.prisma.product.findUnique({ where: { id: input.productId } })
       : await this.prisma.product.findFirst({
           where: {
-            country: input.country,
+            country: inputCountry,
             protocol: input.protocol,
             proxyType: input.proxyType,
             isActive: true
@@ -172,9 +179,15 @@ export class CustomerService {
       throw new NotFoundException('PRODUCT_NOT_FOUND');
     }
 
-    const country = product ? product.country : input.country;
+    const country = (product ? product.country : inputCountry).toUpperCase();
     const protocol = product ? product.protocol : input.protocol;
     const proxyType = product ? product.proxyType : input.proxyType;
+
+    // Pre-check cached Proxy6 availability outside SQL transaction when product uses Proxy6
+    let proxy6Available = 0;
+    if (product?.proxy6Enabled && this.proxy6) {
+      proxy6Available = await this.proxy6.getAvailableCount(country, product.proxy6Version);
+    }
 
     const ttlMinutes = paymentStatus.reservationTtlMinutes;
     const now = new Date();
@@ -202,7 +215,7 @@ export class CustomerService {
       >`
         SELECT id, cost_price_vnd, sale_price_vnd
         FROM proxy_items
-        WHERE country = ${country}::"Country"
+        WHERE country = ${country}
           AND protocol = ${protocol}::"ProxyProtocol"
           AND proxy_type = ${proxyType}::"ProxyType"
           AND status = 'AVAILABLE'::"ProxyStatus"
@@ -273,7 +286,56 @@ export class CustomerService {
         return order;
       }
 
-      // 2. Otherwise, check atomic manual fulfillment capacity on Product (Super Admin supplies real proxies on delivery)
+      // 2. If Product is Proxy6-enabled, verify live/cached Proxy6 count >= quantity and create PROXY6 order
+      if (product?.proxy6Enabled) {
+        if (proxy6Available < input.quantity) {
+          throw new ConflictException(
+            `INSUFFICIENT_PROXY6_STOCK: Kho Proxy6 tại ${country} (v${product.proxy6Version}) hiện chỉ còn ${proxy6Available} proxy khả dụng.`
+          );
+        }
+
+        const unitCostVnd = product.costPriceVnd;
+        const unitPriceVnd = product.salePriceVnd;
+        const order = await tx.order.create({
+          data: {
+            orderCode,
+            transferContent,
+            customerId: userId,
+            productId: product.id,
+            country,
+            protocol,
+            proxyType,
+            quantity: input.quantity,
+            unitCostVnd,
+            unitPriceVnd,
+            totalCostVnd: unitCostVnd * input.quantity,
+            totalAmountVnd: unitPriceVnd * input.quantity,
+            status: OrderStatus.PENDING_PAYMENT,
+            fulfillmentMode: 'PROXY6',
+            proxy6Version: product.proxy6Version,
+            reservationExpiresAt,
+            paymentSnapshot,
+            idempotencyKey: input.idempotencyKey ?? null
+          }
+        });
+
+        await tx.outboxEvent.create({
+          data: {
+            aggregateType: 'Order',
+            aggregateId: order.id,
+            eventType: 'RESERVATION_CREATED',
+            idempotencyKey: `reserve-${order.id}`,
+            payload: {
+              orderId: order.id,
+              delayMs: ttlMinutes * 60 * 1000
+            }
+          }
+        });
+
+        return order;
+      }
+
+      // 3. Otherwise, check atomic manual fulfillment capacity on Product (Super Admin supplies real proxies on delivery)
       if (product) {
         const lockedProducts = await tx.$queryRaw<
           Array<{ id: string; manual_stock_capacity: number; cost_price_vnd: number; sale_price_vnd: number }>
@@ -361,6 +423,7 @@ export class CustomerService {
         orderCode: createdOrder.orderCode,
         country: createdOrder.country,
         quantity: createdOrder.quantity,
+        fulfillmentMode: createdOrder.fulfillmentMode,
         totalAmountVnd: createdOrder.totalAmountVnd
       }
     });
@@ -514,7 +577,7 @@ export class CustomerService {
           where: { id: order.productId },
           data: { manualStockCapacity: { increment: order.quantity } }
         });
-      } else {
+      } else if (order.fulfillmentMode === 'INVENTORY') {
         await tx.proxyItem.updateMany({
           where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
           data: {
@@ -629,12 +692,12 @@ export class CustomerService {
     };
   }
 
-  async exportOwnedProxiesTxt(userId: string, countryFilter?: Country): Promise<string> {
+  async exportOwnedProxiesTxt(userId: string, countryFilter?: string): Promise<string> {
     const items = await this.prisma.proxyItem.findMany({
       where: {
         ownerId: userId,
         status: ProxyStatus.DELIVERED,
-        ...(countryFilter ? { country: countryFilter } : {})
+        ...(countryFilter ? { country: countryFilter.trim().toUpperCase() } : {})
       },
       orderBy: { deliveredAt: 'desc' }
     });

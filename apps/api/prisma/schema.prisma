@@ -17,14 +17,6 @@ enum AccountStatus {
   SUSPENDED
 }
 
-enum Country {
-  US
-  CA
-  JP
-  SG
-  MX
-}
-
 enum ProxyProtocol {
   HTTP
   HTTPS
@@ -152,7 +144,7 @@ model Session {
 
 model Product {
   id                  String        @id @default(uuid())
-  country             Country
+  country             String
   name                String
   slug                String        @unique
   protocol            ProxyProtocol @default(HTTP)
@@ -161,6 +153,8 @@ model Product {
   costPriceVnd        Int           @map("cost_price_vnd")
   salePriceVnd        Int           @map("sale_price_vnd")
   manualStockCapacity Int           @default(100) @map("manual_stock_capacity")
+  proxy6Enabled       Boolean       @default(false) @map("proxy6_enabled")
+  proxy6Version       Int           @default(4) @map("proxy6_version")
   description         String
   features            Json          @default("[]")
   isActive            Boolean       @default(true) @map("is_active")
@@ -176,7 +170,7 @@ model Product {
 model ImportBatch {
   id               String            @id @default(uuid())
   uploadedById     String            @map("uploaded_by_id")
-  country          Country
+  country          String
   originalFileName String            @map("original_file_name")
   storedFilePath   String            @map("stored_file_path")
   protocol         ProxyProtocol
@@ -204,7 +198,7 @@ model ImportBatch {
 
 model ProxyItem {
   id                    String        @id @default(uuid())
-  country               Country
+  country               String
   host                  String
   port                  Int
   ipVersion             Int           @default(4) @map("ip_version")
@@ -213,6 +207,7 @@ model ProxyItem {
   credentialFingerprint String        @unique @map("credential_fingerprint")
   protocol              ProxyProtocol @default(HTTP)
   proxyType             ProxyType     @default(DATACENTER) @map("proxy_type")
+  proxy6ProxyId         String?       @map("proxy6_proxy_id")
   costPriceVnd          Int           @map("cost_price_vnd")
   salePriceVnd          Int           @map("sale_price_vnd")
   status                ProxyStatus   @default(AVAILABLE)
@@ -243,7 +238,7 @@ model Order {
   transferContent      String        @unique @map("transfer_content")
   customerId           String        @map("customer_id")
   productId            String?       @map("product_id")
-  country              Country
+  country              String
   protocol             ProxyProtocol
   proxyType            ProxyType     @map("proxy_type")
   quantity             Int
@@ -253,6 +248,9 @@ model Order {
   totalAmountVnd       Int           @map("total_amount_vnd")
   status               OrderStatus   @default(PENDING_PAYMENT)
   fulfillmentMode      String        @default("INVENTORY") @map("fulfillment_mode")
+  proxy6Version        Int?          @map("proxy6_version")
+  proxy6OrderId        String?       @map("proxy6_order_id")
+  fulfillmentError     String?       @map("fulfillment_error")
   reservationExpiresAt DateTime      @map("reservation_expires_at")
   paymentSnapshot      Json          @map("payment_snapshot")
   idempotencyKey       String?       @unique @map("idempotency_key")
@@ -308,6 +306,7 @@ model PaymentConfig {
   uploadedQrMime        String?  @map("uploaded_qr_mime")
   paymentInstructions   String   @default("") @map("payment_instructions")
   reservationTtlMinutes Int      @default(30) @map("reservation_ttl_minutes")
+  proxy6ApiKeyEncrypted String?  @map("proxy6_api_key_encrypted")
   updatedById           String?  @map("updated_by_id")
   updatedAt             DateTime @updatedAt @map("updated_at")
 

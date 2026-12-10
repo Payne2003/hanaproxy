@@ -14,6 +14,7 @@ import { GoogleOidcService } from './auth/google-oidc.service';
 import { AuditService } from './common/audit.service';
 import { CryptoService } from './common/crypto.service';
 import { PrismaService } from './common/prisma.service';
+import { Proxy6Service } from './common/proxy6.service';
 import { RedisService } from './common/redis.service';
 import { StorageService } from './common/storage.service';
 import { CustomerController } from './customer/customer.controller';
@@ -29,6 +30,7 @@ import { QueueService } from './queues/queue.service';
     RedisService,
     CryptoService,
     StorageService,
+    Proxy6Service,
     AuditService,
     QueueService,
     GoogleOidcService,

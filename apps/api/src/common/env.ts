@@ -31,6 +31,8 @@ export interface AppConfig {
   paymentQrImage: string;
   paymentInstructions: string;
   reservationTtlMinutes: number;
+  proxy6ApiKey: string;
+  proxy6ApiBaseUrl: string;
   sessionTtlHours: number;
   cookieSecure: boolean;
   testAuthSecret: string;
@@ -101,6 +103,8 @@ export function loadConfig(): AppConfig {
       5,
       Number.parseInt(process.env.RESERVATION_TTL_MINUTES || '30', 10)
     ),
+    proxy6ApiKey: (process.env.PROXY6_API_KEY || '').trim(),
+    proxy6ApiBaseUrl: (process.env.PROXY6_API_BASE_URL || 'https://px6.link/api').trim().replace(/\/$/, ''),
     sessionTtlHours: Math.max(1, Number.parseInt(process.env.SESSION_TTL_HOURS || '24', 10)),
     cookieSecure:
       process.env.COOKIE_SECURE === 'true' ||

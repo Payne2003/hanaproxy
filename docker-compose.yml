@@ -64,6 +64,8 @@ services:
       PAYMENT_QR_IMAGE: ${PAYMENT_QR_IMAGE:-/images/payment-qr.png}
       PAYMENT_INSTRUCTIONS: ${PAYMENT_INSTRUCTIONS:-}
       RESERVATION_TTL_MINUTES: ${RESERVATION_TTL_MINUTES:-30}
+      PROXY6_API_KEY: ${PROXY6_API_KEY:-}
+      PROXY6_API_BASE_URL: ${PROXY6_API_BASE_URL:-https://px6.link/api}
     volumes:
       - private_storage:/app/storage
       - ./apps/web/public/images:/app/public-images:ro
@@ -93,6 +95,8 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:-change_me_64_char_random_hex_session_secret_0123456789abcdef0123}
       ENCRYPTION_KEY: ${ENCRYPTION_KEY:-change_me_64_char_random_hex_encryption_key_0123456789abcdef0123}
       PRIVATE_STORAGE_DIR: /app/storage
+      PROXY6_API_KEY: ${PROXY6_API_KEY:-}
+      PROXY6_API_BASE_URL: ${PROXY6_API_BASE_URL:-https://px6.link/api}
     volumes:
       - private_storage:/app/storage
 

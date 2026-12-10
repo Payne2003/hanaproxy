@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useEffect, useState } from 'react';
-import { Save, Upload, ShieldAlert, CheckCircle2, AlertTriangle } from 'lucide-react';
+import { Save, Upload, ShieldAlert, CheckCircle2, AlertTriangle, Plug, RefreshCw } from 'lucide-react';
 import { AdminShell } from '@/components/AdminShell';
 import { useToast } from '@/components/Providers';
 import { ConfirmDialog, ErrorState, Skeleton } from '@/components/UiPrimitives';
@@ -19,9 +19,21 @@ interface PaymentSettings {
   reservationTtlMinutes: number;
 }
 
+interface Proxy6Status {
+  configured: boolean;
+  source: 'db' | 'env' | 'none';
+  maskedKey: string | null;
+  connected: boolean;
+  userId: string | null;
+  balance: string | null;
+  currency: string | null;
+  error: string | null;
+}
+
 export default function AdminSettingsPage() {
   const { toast } = useToast();
   const [settings, setSettings] = useState<PaymentSettings | null>(null);
+  const [proxy6, setProxy6] = useState<Proxy6Status | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
 
@@ -31,26 +43,31 @@ export default function AdminSettingsPage() {
   const [paymentInstructions, setPaymentInstructions] = useState('');
   const [reservationTtlMinutes, setReservationTtlMinutes] = useState(30);
 
+  const [proxy6KeyInput, setProxy6KeyInput] = useState('');
   const [qrFile, setQrFile] = useState<File | null>(null);
   const [qrBust, setQrBust] = useState(0);
 
-  const [pendingAction, setPendingAction] = useState<'bank' | 'qr' | null>(null);
+  const [pendingAction, setPendingAction] = useState<'bank' | 'qr' | 'proxy6' | null>(null);
   const [mfaCode, setMfaCode] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   const load = () => {
     setLoading(true);
     setError('');
-    apiFetch<PaymentSettings>('/api/admin/settings/payment')
-      .then((res) => {
+    Promise.all([
+      apiFetch<PaymentSettings>('/api/admin/settings/payment'),
+      apiFetch<Proxy6Status>('/api/admin/settings/proxy6').catch(() => null)
+    ])
+      .then(([res, p6]) => {
         setSettings(res);
+        setProxy6(p6);
         setBankName(res.bankName);
         setBankAccountNumber(res.bankAccountNumber);
         setBankAccountHolder(res.bankAccountHolder);
         setPaymentInstructions(res.paymentInstructions);
         setReservationTtlMinutes(res.reservationTtlMinutes);
       })
-      .catch((err) => setError(err instanceof Error ? err.message : 'Lỗi tải cấu hình thanh toán'))
+      .catch((err) => setError(err instanceof Error ? err.message : 'Lỗi tải cấu hình'))
       .finally(() => setLoading(false));
   };
 
@@ -88,6 +105,20 @@ export default function AdminSettingsPage() {
         setQrFile(null);
         setQrBust((n) => n + 1);
         toast('Đã thay thế ảnh mã QR thanh toán & ghi nhận Audit Log', 'success');
+      } else if (pendingAction === 'proxy6') {
+        const updatedP6 = await apiFetch<Proxy6Status>('/api/admin/settings/proxy6', {
+          method: 'PUT',
+          mfaCode: mfaCode.trim(),
+          body: JSON.stringify({ apiKey: proxy6KeyInput.trim() })
+        });
+        setProxy6(updatedP6);
+        setProxy6KeyInput('');
+        toast(
+          updatedP6.connected
+            ? `Đã kết nối Proxy6.net thành công (Số dư: ${updatedP6.balance} ${updatedP6.currency})`
+            : 'Đã xóa API Key Proxy6 lưu trong DB',
+          'success'
+        );
       }
       setPendingAction(null);
       setMfaCode('');
@@ -100,8 +131,8 @@ export default function AdminSettingsPage() {
 
   return (
     <AdminShell
-      title="Cấu hình Mã QR & Tài khoản Ngân hàng"
-      subtitle="Mọi thay đổi yêu cầu xác thực lại MFA (TOTP 6 số), xác nhận trước khi lưu và tự động ghi Audit Log"
+      title="Cấu hình Thanh toán QR & Kết nối Proxy6.net"
+      subtitle="Mọi thay đổi yêu cầu xác thực lại MFA (TOTP 6 số), mã hóa AES-256-GCM và tự động ghi Audit Log"
     >
       {error && <ErrorState message={error} onRetry={load} />}
 
@@ -128,6 +159,76 @@ export default function AdminSettingsPage() {
                     {!settings.bankDetailsPresent && 'Chưa điền đủ tên ngân hàng, số tài khoản và chủ tài khoản.'}
                   </>
                 )}
+              </div>
+            </div>
+
+            {/* PROXY6.NET INTEGRATION CARD */}
+            <div className="card card-body" style={{ display: 'grid', gap: 16 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 12 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                  <Plug size={20} color="var(--brand-cyan)" />
+                  <div>
+                    <h2 className="h3">Kết nối API Nhà cung cấp Proxy6.net (Tự động mua &amp; giao 1 chạm)</h2>
+                    <div className="text-xs text-muted">
+                      Hỗ trợ đủ IPv4 Riêng (v4), IPv4 Shared (v3) và IPv6 (v6) cho tất cả quốc gia Proxy6 đang có hàng.
+                    </div>
+                  </div>
+                </div>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={load}>
+                  <RefreshCw size={14} /> Kiểm tra lại số dư
+                </button>
+              </div>
+
+              {proxy6?.connected ? (
+                <div className="alert alert-success" style={{ margin: 0 }}>
+                  <CheckCircle2 size={18} color="var(--brand-emerald)" style={{ flexShrink: 0 }} />
+                  <div className="text-sm">
+                    <strong>Đã kết nối Proxy6.net</strong> (User ID: <span className="mono">{proxy6.userId}</span> · Key:{' '}
+                    <span className="mono">{proxy6.maskedKey}</span> · Nguồn: {proxy6.source === 'db' ? 'Admin DB (AES-256-GCM)' : 'Biến môi trường PROXY6_API_KEY'}) —{' '}
+                    Số dư ví hiện tại:{' '}
+                    <strong style={{ color: 'var(--brand-emerald)', fontSize: '1rem' }}>
+                      {proxy6.balance} {proxy6.currency}
+                    </strong>
+                  </div>
+                </div>
+              ) : proxy6?.configured ? (
+                <div className="alert alert-danger" style={{ margin: 0 }}>
+                  <AlertTriangle size={18} style={{ flexShrink: 0 }} />
+                  <div className="text-sm">
+                    <strong>Key Proxy6 đã lưu ({proxy6.maskedKey}) nhưng kết nối lỗi:</strong> {proxy6.error}
+                  </div>
+                </div>
+              ) : (
+                <div className="alert alert-info" style={{ margin: 0 }}>
+                  <div className="text-sm">
+                    Chưa cấu hình API Key Proxy6. Lấy key tại <strong>proxy6.net → Account → API</strong> rồi dán vào ô bên dưới (hoặc đặt biến <span className="mono">PROXY6_API_KEY</span> trên Railway).
+                  </div>
+                </div>
+              )}
+
+              <div className="grid grid-3" style={{ alignItems: 'end', gap: 12 }}>
+                <div className="field" style={{ gridColumn: 'span 2' }}>
+                  <label className="label" htmlFor="st-p6">
+                    Proxy6 Secret API Key (mã hóa AES-256-GCM phía máy chủ, để trống nếu muốn xóa key trong DB)
+                  </label>
+                  <input
+                    id="st-p6"
+                    type="password"
+                    className="input mono"
+                    placeholder="Ví dụ: a1b2c3d4e5-f6g7h8i9j0-k1l2m3n4o5"
+                    value={proxy6KeyInput}
+                    onChange={(e) => setProxy6KeyInput(e.target.value)}
+                  />
+                </div>
+                <div>
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-full"
+                    onClick={() => setPendingAction('proxy6')}
+                  >
+                    <Save size={16} /> Lưu &amp; Kết nối Proxy6 (MFA)
+                  </button>
+                </div>
               </div>
             </div>
 
@@ -258,7 +359,11 @@ export default function AdminSettingsPage() {
         description={
           pendingAction === 'bank'
             ? `Xác nhận thay đổi thông tin ngân hàng thành ${bankName} — STK ${bankAccountNumber} (${bankAccountHolder}). Mọi đơn cũ giữ nguyên snapshot thanh toán đã chụp.`
-            : 'Xác nhận thay thế ảnh mã QR ngân hàng cố định cho các đơn hàng mới.'
+            : pendingAction === 'proxy6'
+              ? proxy6KeyInput.trim()
+                ? 'Hệ thống sẽ kiểm tra kết nối trực tiếp tới Proxy6.net và lưu API Key bằng mã hóa AES-256-GCM.'
+                : 'Xác nhận xóa Proxy6 API Key đang lưu trong cơ sở dữ liệu.'
+              : 'Xác nhận thay thế ảnh mã QR ngân hàng cố định cho các đơn hàng mới.'
         }
         confirmLabel="Xác nhận & Lưu thay đổi"
         variant="primary"

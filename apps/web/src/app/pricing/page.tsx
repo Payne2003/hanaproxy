@@ -23,11 +23,10 @@ interface ProductItem {
 }
 
 interface CatalogRes {
+  countries?: Array<{ code: string; nameVi: string }>;
   products: ProductItem[];
   checkoutEnabled: boolean;
 }
-
-const COUNTRY_FILTERS = ['ALL', 'US', 'CA', 'JP', 'SG', 'MX'] as const;
 
 export default function PricingPage() {
   const [data, setData] = useState<CatalogRes | null>(null);
@@ -48,6 +47,11 @@ export default function PricingPage() {
     load();
   }, []);
 
+  const dynamicCountries = Array.from(
+    new Set(['US', 'CA', 'JP', 'SG', 'MX', ...(data?.products ?? []).map((p) => p.country)])
+  );
+  const countryFilters = ['ALL', ...dynamicCountries];
+
   const items = (data?.products ?? []).filter((p) => filter === 'ALL' || p.country === filter);
 
   return (
@@ -55,7 +59,7 @@ export default function PricingPage() {
       <div className="container" style={{ paddingTop: 48 }}>
         <div style={{ maxWidth: 700, marginBottom: 28 }}>
           <h1 className="h1" style={{ fontSize: 'clamp(1.8rem, 3vw, 2.5rem)' }}>
-            Bảng Giá & Tồn Kho Thực Tế
+            Bảng Giá &amp; Tồn Kho Thực Tế
           </h1>
           <p className="text-muted" style={{ marginTop: 10 }}>
             Giá bán và số lượng khả dụng được đồng bộ trực tiếp từ kho quản trị BuyProxy. Không phí ẩn, không tự động gia hạn ngoài ý muốn.
@@ -73,7 +77,7 @@ export default function PricingPage() {
         )}
 
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 28 }}>
-          {COUNTRY_FILTERS.map((code) => (
+          {countryFilters.map((code) => (
             <button
               key={code}
               type="button"
@@ -81,7 +85,7 @@ export default function PricingPage() {
               className={`btn btn-sm ${filter === code ? 'btn-primary' : 'btn-secondary'}`}
             >
               {code !== 'ALL' && <CountryFlag code={code} size={18} />}
-              <span>{code === 'ALL' ? 'Tất cả 5 quốc gia' : code}</span>
+              <span>{code === 'ALL' ? `Tất cả quốc gia (${dynamicCountries.length})` : code}</span>
             </button>
           ))}
         </div>

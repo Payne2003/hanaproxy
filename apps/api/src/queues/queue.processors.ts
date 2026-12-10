@@ -1,9 +1,17 @@
 import { parseProxyLine } from '@hanaproxy/shared';
-import { ImportBatchStatus, OrderStatus, OutboxStatus, ProxyStatus } from '@prisma/client';
+import {
+  ImportBatchStatus,
+  OrderStatus,
+  OutboxStatus,
+  ProxyProtocol,
+  ProxyStatus,
+  ProxyType
+} from '@prisma/client';
 import readline from 'node:readline';
 import { AuditService } from '../common/audit.service';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../common/prisma.service';
+import { Proxy6Service } from '../common/proxy6.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
 import { QueueService } from './queue.service';
@@ -17,7 +25,8 @@ export class QueueProcessors {
     private readonly storage: StorageService,
     private readonly redis: RedisService,
     private readonly audit: AuditService,
-    private readonly queues: QueueService
+    private readonly queues: QueueService,
+    private readonly proxy6?: Proxy6Service
   ) {}
 
   /**
@@ -166,10 +175,184 @@ export class QueueProcessors {
   }
 
   /**
-   * Idempotently delivers reserved proxies to the customer inside an atomic PostgreSQL transaction.
+   * Idempotently delivers reserved proxies (INVENTORY) or purchases live proxies from Proxy6 (PROXY6)
+   * and assigns them to the customer inside an atomic PostgreSQL transaction.
    * Safe against retries and concurrent admin clicks.
    */
   async processOrderDelivery(orderId: string, actorId: string): Promise<{ deliveredCount: number; alreadyCompleted: boolean }> {
+    // Peek order mode first so external Proxy6 HTTP call never holds a PostgreSQL row lock open
+    const snap = await this.prisma.order.findUnique({
+      where: { id: orderId },
+      include: { product: { select: { durationDays: true, proxy6Version: true } } }
+    });
+    if (!snap) {
+      throw new Error(`ORDER_NOT_FOUND:${orderId}`);
+    }
+    if (snap.status === OrderStatus.COMPLETED) {
+      return { deliveredCount: 0, alreadyCompleted: true };
+    }
+    if (snap.status !== OrderStatus.DELIVERING && snap.status !== OrderStatus.PAID) {
+      throw new Error(`INVALID_ORDER_STATE_FOR_DELIVERY:${snap.status}`);
+    }
+
+    if (snap.fulfillmentMode === 'PROXY6') {
+      if (!this.proxy6) {
+        throw new Error('PROXY6_SERVICE_UNAVAILABLE');
+      }
+
+      const periodDays = snap.product?.durationDays ?? 30;
+      const version = snap.proxy6Version ?? snap.product?.proxy6Version ?? 4;
+
+      let buyResult;
+      try {
+        buyResult = await this.proxy6.buyForOrder({
+          orderCode: snap.orderCode,
+          country: snap.country,
+          count: snap.quantity,
+          periodDays,
+          version,
+          protocol: snap.protocol
+        });
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : 'PROXY6_DELIVERY_FAILED';
+        // Revert DELIVERING -> PAID and record fulfillmentError so Super Admin can top up Proxy6 or deliver manually
+        await this.prisma.order.updateMany({
+          where: { id: orderId, status: OrderStatus.DELIVERING },
+          data: {
+            status: OrderStatus.PAID,
+            fulfillmentError: errMsg.slice(0, 500)
+          }
+        });
+        await this.audit.log({
+          actorId,
+          actorRole: 'SUPER_ADMIN',
+          action: 'PROXY6_DELIVERY_FAILED',
+          resourceType: 'Order',
+          resourceId: orderId,
+          metadata: { orderCode: snap.orderCode, error: errMsg.slice(0, 300) }
+        });
+        throw err;
+      }
+
+      const p6Outcome = await this.prisma.$transaction(async (tx) => {
+        const rows = await tx.$queryRaw<
+          Array<{
+            id: string;
+            status: string;
+            customer_id: string;
+            order_code: string;
+            country: string;
+            protocol: ProxyProtocol;
+            proxy_type: ProxyType;
+            quantity: number;
+            unit_cost_vnd: number;
+            unit_price_vnd: number;
+          }>
+        >`
+          SELECT id, status, customer_id, order_code, country, protocol, proxy_type,
+                 quantity, unit_cost_vnd, unit_price_vnd
+          FROM orders
+          WHERE id = ${orderId}
+          FOR UPDATE
+        `;
+        const order = rows[0];
+        if (!order) throw new Error(`ORDER_NOT_FOUND:${orderId}`);
+        if (order.status === OrderStatus.COMPLETED) {
+          return {
+            deliveredCount: 0,
+            alreadyCompleted: true,
+            customerId: order.customer_id,
+            orderCode: order.order_code
+          };
+        }
+
+        const now = new Date();
+        const fallbackExpiry = new Date(now.getTime() + periodDays * 24 * 60 * 60 * 1000);
+
+        await tx.proxyItem.createMany({
+          skipDuplicates: true,
+          data: buyResult.items.map((item) => ({
+            country: order.country,
+            host: item.host,
+            port: item.port,
+            ipVersion: item.ipVersion,
+            usernameEncrypted: this.crypto.encrypt(item.username),
+            passwordEncrypted: this.crypto.encrypt(item.password),
+            credentialFingerprint: this.crypto.credentialFingerprint(
+              item.host,
+              item.port,
+              item.username,
+              item.password
+            ),
+            protocol: order.protocol,
+            proxyType: order.proxy_type,
+            proxy6ProxyId: item.proxy6Id || null,
+            costPriceVnd: order.unit_cost_vnd,
+            salePriceVnd: order.unit_price_vnd,
+            status: ProxyStatus.DELIVERED,
+            reservedOrderId: order.id,
+            ownerId: order.customer_id,
+            deliveredAt: now,
+            expiresAt: item.expiresAt ?? fallbackExpiry
+          }))
+        });
+
+        await tx.order.update({
+          where: { id: orderId },
+          data: {
+            status: OrderStatus.COMPLETED,
+            deliveredAt: now,
+            proxy6OrderId: buyResult.proxy6OrderId || null,
+            fulfillmentError: null
+          }
+        });
+
+        await tx.outboxEvent.upsert({
+          where: { idempotencyKey: `notify-delivery-${orderId}` },
+          update: {},
+          create: {
+            aggregateType: 'Order',
+            aggregateId: orderId,
+            eventType: 'ORDER_DELIVERED_NOTIFICATION',
+            idempotencyKey: `notify-delivery-${orderId}`,
+            payload: {
+              userId: order.customer_id,
+              title: `Đơn hàng ${order.order_code} đã được giao tự động`,
+              message: `${order.quantity} proxy đã sẵn sàng tại mục Proxy của tôi.`,
+              type: 'SUCCESS'
+            }
+          }
+        });
+
+        return {
+          deliveredCount: buyResult.items.length,
+          alreadyCompleted: false,
+          customerId: order.customer_id,
+          orderCode: order.order_code
+        };
+      });
+
+      if (!p6Outcome.alreadyCompleted) {
+        await this.redis.invalidatePublicCatalogCache();
+        await this.audit.log({
+          actorId,
+          actorRole: 'SUPER_ADMIN',
+          action: 'PROXY6_ORDER_DELIVERED',
+          resourceType: 'Order',
+          resourceId: orderId,
+          metadata: {
+            orderCode: p6Outcome.orderCode,
+            deliveredCount: p6Outcome.deliveredCount,
+            proxy6OrderId: buyResult.proxy6OrderId,
+            proxy6Cost: buyResult.price,
+            proxy6Currency: buyResult.currency
+          }
+        });
+      }
+
+      return { deliveredCount: p6Outcome.deliveredCount, alreadyCompleted: p6Outcome.alreadyCompleted };
+    }
+
     const outcome = await this.prisma.$transaction(async (tx) => {
       const orders = await tx.$queryRaw<Array<{ id: string; status: string; customer_id: string; order_code: string; quantity: number }>>`
         SELECT id, status, customer_id, order_code, quantity
@@ -227,7 +410,8 @@ export class QueueProcessors {
         where: { id: orderId },
         data: {
           status: OrderStatus.COMPLETED,
-          deliveredAt: now
+          deliveredAt: now,
+          fulfillmentError: null
         }
       });
 
@@ -306,7 +490,7 @@ export class QueueProcessors {
           where: { id: order.product_id },
           data: { manualStockCapacity: { increment: order.quantity } }
         });
-      } else {
+      } else if (order.fulfillment_mode === 'INVENTORY') {
         await tx.proxyItem.updateMany({
           where: {
             reservedOrderId: orderId,

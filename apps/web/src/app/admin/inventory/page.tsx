@@ -85,12 +85,15 @@ export default function AdminInventoryPage() {
         }}
       >
         <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
-          <select className="select" style={{ width: 160 }} value={country} onChange={(e) => setCountry(e.target.value)}>
-            <option value="">Tất cả quốc gia</option>
-            {['US', 'CA', 'JP', 'SG', 'MX'].map((c) => (
-              <option key={c} value={c}>{c}</option>
-            ))}
-          </select>
+          <input
+            type="text"
+            maxLength={2}
+            placeholder="Mã nước (VD: US, DE)"
+            className="input mono"
+            style={{ width: 170, textTransform: 'uppercase' }}
+            value={country}
+            onChange={(e) => setCountry(e.target.value.toUpperCase())}
+          />
           <select className="select" style={{ width: 180 }} value={status} onChange={(e) => setStatus(e.target.value)}>
             <option value="">Tất cả trạng thái</option>
             {['AVAILABLE', 'RESERVED', 'DELIVERED', 'EXPIRED', 'DISABLED'].map((s) => (

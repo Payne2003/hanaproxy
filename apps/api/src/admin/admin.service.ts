@@ -3,12 +3,12 @@ import {
   ConflictException,
   ForbiddenException,
   Injectable,
-  NotFoundException
+  NotFoundException,
+  Optional
 } from '@nestjs/common';
-import { COUNTRY_CODES, parseProxyLine } from '@hanaproxy/shared';
+import { COUNTRY_CODES, isValidCountryCode, parseProxyLine } from '@hanaproxy/shared';
 import {
   AccountStatus,
-  Country,
   ImportBatchStatus,
   OrderStatus,
   PaymentSubmissionStatus,
@@ -23,6 +23,7 @@ import { AuthService, AuthenticatedContext } from '../auth/auth.service';
 import { AuditService } from '../common/audit.service';
 import { CryptoService } from '../common/crypto.service';
 import { PrismaService } from '../common/prisma.service';
+import { Proxy6Service } from '../common/proxy6.service';
 import { RedisService } from '../common/redis.service';
 import { StorageService } from '../common/storage.service';
 import { PublicService } from '../public/public.service';
@@ -38,7 +39,8 @@ export class AdminService {
     private readonly audit: AuditService,
     private readonly authService: AuthService,
     private readonly publicService: PublicService,
-    private readonly queues: QueueService
+    private readonly queues: QueueService,
+    @Optional() private readonly proxy6?: Proxy6Service
   ) {}
 
   async getDashboard() {
@@ -50,7 +52,8 @@ export class AdminService {
       expiredProxies,
       queueStats,
       readiness,
-      paymentStatus
+      paymentStatus,
+      proxy6Status
     ] = await Promise.all([
       this.prisma.user.count({ where: { role: UserRole.CUSTOMER } }),
       this.prisma.order.aggregate({
@@ -69,7 +72,19 @@ export class AdminService {
       this.prisma.proxyItem.count({ where: { status: ProxyStatus.EXPIRED } }),
       this.queues.getAllQueueStats(),
       this.publicService.checkReadiness(),
-      this.publicService.getPaymentConfigStatus()
+      this.publicService.getPaymentConfigStatus(),
+      this.proxy6
+        ? this.proxy6.getAccountStatus()
+        : Promise.resolve({
+            configured: false,
+            source: 'none' as const,
+            maskedKey: null,
+            connected: false,
+            userId: null,
+            balance: null,
+            currency: null,
+            error: null
+          })
     ]);
 
     const orderCounts: Record<string, number> = {};
@@ -77,7 +92,12 @@ export class AdminService {
       orderCounts[row.status] = row._count._all;
     }
 
-    const inventoryByCountry = COUNTRY_CODES.map((code) => {
+    const countrySet = new Set<string>(COUNTRY_CODES);
+    for (const r of inventoryByCountryRaw) {
+      countrySet.add(r.country.toUpperCase());
+    }
+
+    const inventoryByCountry = Array.from(countrySet).map((code) => {
       const rows = inventoryByCountryRaw.filter((r) => r.country === code);
       const get = (st: ProxyStatus) => rows.find((r) => r.status === st)?._count._all ?? 0;
       return {
@@ -113,6 +133,7 @@ export class AdminService {
       inventoryByCountry,
       queues: queueStats,
       paymentConfigured: paymentStatus.configured,
+      proxy6Status,
       serverHealth: {
         ...readiness,
         memoryRssMb: Math.round(mem.rss / 1024 / 1024),
@@ -133,7 +154,7 @@ export class AdminService {
   async createProduct(
     auth: AuthenticatedContext,
     data: {
-      country: Country;
+      country: string;
       name: string;
       slug: string;
       protocol: ProxyProtocol;
@@ -142,11 +163,18 @@ export class AdminService {
       costPriceVnd: number;
       salePriceVnd: number;
       manualStockCapacity?: number;
+      proxy6Enabled?: boolean;
+      proxy6Version?: number;
       description: string;
       features?: string[];
       isActive?: boolean;
     }
   ) {
+    const normalizedCountry = data.country.trim().toUpperCase();
+    if (!isValidCountryCode(normalizedCountry)) {
+      throw new BadRequestException('INVALID_COUNTRY');
+    }
+
     const normalizedSlug = data.slug.toLowerCase();
     const duplicate = await this.prisma.product.findUnique({ where: { slug: normalizedSlug } });
     if (duplicate) {
@@ -155,9 +183,11 @@ export class AdminService {
       );
     }
 
+    const p6Ver = [3, 4, 6].includes(data.proxy6Version ?? 4) ? (data.proxy6Version ?? 4) : 4;
+
     const created = await this.prisma.product.create({
       data: {
-        country: data.country,
+        country: normalizedCountry,
         name: data.name,
         slug: normalizedSlug,
         protocol: data.protocol,
@@ -166,6 +196,8 @@ export class AdminService {
         costPriceVnd: data.costPriceVnd,
         salePriceVnd: data.salePriceVnd,
         manualStockCapacity: data.manualStockCapacity ?? 0,
+        proxy6Enabled: data.proxy6Enabled ?? false,
+        proxy6Version: p6Ver,
         description: data.description,
         features: data.features ?? [],
         isActive: data.isActive ?? true
@@ -181,7 +213,9 @@ export class AdminService {
       metadata: {
         country: created.country,
         salePriceVnd: created.salePriceVnd,
-        manualStockCapacity: created.manualStockCapacity
+        manualStockCapacity: created.manualStockCapacity,
+        proxy6Enabled: created.proxy6Enabled,
+        proxy6Version: created.proxy6Version
       }
     });
     return created;
@@ -191,7 +225,7 @@ export class AdminService {
     auth: AuthenticatedContext,
     id: string,
     data: Partial<{
-      country: Country;
+      country: string;
       name: string;
       protocol: ProxyProtocol;
       proxyType: ProxyType;
@@ -199,6 +233,8 @@ export class AdminService {
       costPriceVnd: number;
       salePriceVnd: number;
       manualStockCapacity: number;
+      proxy6Enabled: boolean;
+      proxy6Version: number;
       description: string;
       features: string[];
       isActive: boolean;
@@ -207,9 +243,17 @@ export class AdminService {
     const existing = await this.prisma.product.findUnique({ where: { id } });
     if (!existing) throw new NotFoundException('PRODUCT_NOT_FOUND');
 
+    const patchData = {
+      ...data,
+      ...(data.country ? { country: data.country.trim().toUpperCase() } : {}),
+      ...(data.proxy6Version !== undefined
+        ? { proxy6Version: [3, 4, 6].includes(data.proxy6Version) ? data.proxy6Version : 4 }
+        : {})
+    };
+
     const updated = await this.prisma.product.update({
       where: { id },
-      data
+      data: patchData
     });
     await this.redis.invalidatePublicCatalogCache();
     await this.audit.log({
@@ -223,6 +267,8 @@ export class AdminService {
         afterPrice: updated.salePriceVnd,
         beforeManualStock: existing.manualStockCapacity,
         afterManualStock: updated.manualStockCapacity,
+        proxy6Enabled: updated.proxy6Enabled,
+        proxy6Version: updated.proxy6Version,
         isActive: updated.isActive
       }
     });
@@ -260,7 +306,7 @@ export class AdminService {
 
   // ===== INVENTORY =====
   async listInventory(filters: {
-    country?: Country;
+    country?: string;
     status?: ProxyStatus;
     protocol?: ProxyProtocol;
     page?: number;
@@ -269,7 +315,7 @@ export class AdminService {
     const page = Math.max(1, filters.page ?? 1);
     const pageSize = Math.min(100, Math.max(10, filters.pageSize ?? 50));
     const where = {
-      ...(filters.country ? { country: filters.country } : {}),
+      ...(filters.country ? { country: filters.country.trim().toUpperCase() } : {}),
       ...(filters.status ? { status: filters.status } : {}),
       ...(filters.protocol ? { protocol: filters.protocol } : {})
     };
@@ -438,7 +484,7 @@ export class AdminService {
     input: {
       buffer: Buffer;
       originalFileName: string;
-      country: Country;
+      country: string;
       protocol: ProxyProtocol;
       proxyType: ProxyType;
       costPriceVnd: number;
@@ -450,12 +496,16 @@ export class AdminService {
     if (input.costPriceVnd < 0 || input.salePriceVnd <= 0) {
       throw new BadRequestException('INVALID_PRICING');
     }
+    const normalizedCountry = input.country.trim().toUpperCase();
+    if (!isValidCountryCode(normalizedCountry)) {
+      throw new BadRequestException('INVALID_COUNTRY');
+    }
 
     const saved = await this.storage.savePrivateTxt(input.buffer, input.originalFileName);
     const batch = await this.prisma.importBatch.create({
       data: {
         uploadedById: auth.user.id,
-        country: input.country,
+        country: normalizedCountry,
         originalFileName: saved.sanitizedName,
         storedFilePath: saved.relativePath,
         protocol: input.protocol,
@@ -508,7 +558,7 @@ export class AdminService {
     return batch;
   }
 
-  // ===== ORDERS, PAYMENTS & MANUAL FULFILLMENT =====
+  // ===== ORDERS, PAYMENTS & MANUAL / PROXY6 FULFILLMENT =====
   async listOrders(status?: OrderStatus) {
     return this.prisma.order.findMany({
       where: status ? { status } : undefined,
@@ -536,6 +586,8 @@ export class AdminService {
             country: true,
             quantity: true,
             totalAmountVnd: true,
+            fulfillmentMode: true,
+            proxy6Version: true,
             status: true,
             paymentSnapshot: true,
             createdAt: true
@@ -550,35 +602,56 @@ export class AdminService {
 
   /**
    * Super Admin confirms real bank receipt ("Xác nhận thanh toán").
-   * Atomic conditional transition: PAYMENT_REPORTED -> PAID.
-   * Idempotent if already PAID.
+   * - For PROXY6 orders: 1-click auto-fulfillment! Transitions PAYMENT_REPORTED -> DELIVERING
+   *   and immediately dispatches BullMQ `order-delivery` job to buy & deliver from Proxy6.
+   * - For INVENTORY / MANUAL orders: transitions PAYMENT_REPORTED -> PAID (or auto-delivers if autoDeliver=true).
+   * Idempotent if already PAID / DELIVERING / COMPLETED.
    */
   async confirmOrderPayment(
     auth: AuthenticatedContext,
     orderId: string,
     reviewNote?: string,
-    meta?: { ipAddress?: string; userAgent?: string }
+    meta?: { ipAddress?: string; userAgent?: string; autoDeliver?: boolean }
   ) {
     const result = await this.prisma.$transaction(async (tx) => {
-      const rows = await tx.$queryRaw<Array<{ id: string; status: string; order_code: string }>>`
-        SELECT id, status, order_code FROM orders WHERE id = ${orderId} FOR UPDATE
+      const rows = await tx.$queryRaw<
+        Array<{ id: string; status: string; order_code: string; fulfillment_mode: string }>
+      >`
+        SELECT id, status, order_code, fulfillment_mode FROM orders WHERE id = ${orderId} FOR UPDATE
       `;
       const order = rows[0];
       if (!order) throw new NotFoundException('ORDER_NOT_FOUND');
 
-      if (order.status === OrderStatus.PAID) {
-        return { idempotent: true, status: OrderStatus.PAID, orderCode: order.order_code };
+      if (
+        order.status === OrderStatus.PAID ||
+        order.status === OrderStatus.DELIVERING ||
+        order.status === OrderStatus.COMPLETED
+      ) {
+        return {
+          idempotent: true,
+          autoDispatch: false,
+          fulfillmentMode: order.fulfillment_mode,
+          status: order.status as OrderStatus,
+          orderCode: order.order_code
+        };
       }
       if (order.status !== OrderStatus.PAYMENT_REPORTED) {
         throw new ConflictException(`CANNOT_CONFIRM_PAYMENT_IN_STATE:${order.status}`);
       }
 
       const now = new Date();
+      // 1-click auto-buy & deliver for PROXY6 orders (and optional autoDeliver for INVENTORY)
+      const shouldAutoDeliver =
+        order.fulfillment_mode === 'PROXY6' ||
+        (order.fulfillment_mode === 'INVENTORY' && Boolean(meta?.autoDeliver));
+      const nextStatus = shouldAutoDeliver ? OrderStatus.DELIVERING : OrderStatus.PAID;
+
       await tx.order.update({
         where: { id: orderId },
         data: {
-          status: OrderStatus.PAID,
-          paidAt: now
+          status: nextStatus,
+          paidAt: now,
+          fulfillmentError: null
         }
       });
 
@@ -592,10 +665,41 @@ export class AdminService {
         }
       });
 
-      return { idempotent: false, status: OrderStatus.PAID, orderCode: order.order_code };
+      if (shouldAutoDeliver) {
+        await tx.outboxEvent.upsert({
+          where: { idempotencyKey: `deliver-${orderId}` },
+          update: {},
+          create: {
+            aggregateType: 'Order',
+            aggregateId: orderId,
+            eventType: 'ORDER_DELIVERY_REQUESTED',
+            idempotencyKey: `deliver-${orderId}`,
+            payload: {
+              orderId,
+              actorId: auth.user.id
+            }
+          }
+        });
+      }
+
+      return {
+        idempotent: false,
+        autoDispatch: shouldAutoDeliver,
+        fulfillmentMode: order.fulfillment_mode,
+        status: nextStatus,
+        orderCode: order.order_code
+      };
     });
 
     if (!result.idempotent) {
+      if (result.autoDispatch) {
+        try {
+          await this.queues.enqueueOrderDelivery(orderId, auth.user.id);
+        } catch {
+          // Outbox poller guarantees reliable dispatch
+        }
+      }
+
       await this.audit.log({
         actorId: auth.user.id,
         actorRole: auth.user.role,
@@ -604,7 +708,12 @@ export class AdminService {
         resourceId: orderId,
         ipAddress: meta?.ipAddress,
         userAgent: meta?.userAgent,
-        metadata: { orderCode: result.orderCode, reviewNote }
+        metadata: {
+          orderCode: result.orderCode,
+          reviewNote,
+          fulfillmentMode: result.fulfillmentMode,
+          autoDeliverQueued: result.autoDispatch
+        }
       });
     }
 
@@ -647,7 +756,7 @@ export class AdminService {
               data: { manualStockCapacity: { increment: order.quantity } }
             });
           }
-        } else {
+        } else if (order.fulfillmentMode === 'INVENTORY') {
           await tx.proxyItem.updateMany({
             where: { reservedOrderId: orderId, status: ProxyStatus.RESERVED },
             data: { status: ProxyStatus.AVAILABLE, reservedOrderId: null, reservedUntil: null }
@@ -686,11 +795,11 @@ export class AdminService {
 
   /**
    * Super Admin clicks "Xác nhận giao Proxy".
-   * - INVENTORY orders: atomically transitions PAID -> DELIVERING, records Transactional Outbox event,
-   *   and dispatches idempotent BullMQ `order-delivery` job (`jobId = deliver-${orderId}`).
-   * - MANUAL orders: parses & validates the exact `order.quantity` real proxy lines provided by Super Admin,
-   *   encrypts credentials with AES-256-GCM, atomically inserts DELIVERED ProxyItems for the customer,
-   *   and transitions Order PAID -> COMPLETED in one PostgreSQL transaction.
+   * - INVENTORY / PROXY6 orders (without proxyLines override): atomically transitions PAID -> DELIVERING,
+   *   records Transactional Outbox event, and dispatches idempotent BullMQ `order-delivery` job.
+   * - MANUAL orders (or PROXY6 manual fallback when proxyLines is supplied): parses & validates the exact
+   *   `order.quantity` real proxy lines provided by Super Admin, encrypts credentials with AES-256-GCM,
+   *   atomically inserts DELIVERED ProxyItems for the customer, and marks Order COMPLETED.
    */
   async confirmOrderDelivery(
     auth: AuthenticatedContext,
@@ -705,7 +814,7 @@ export class AdminService {
           status: string;
           order_code: string;
           customer_id: string;
-          country: Country;
+          country: string;
           protocol: ProxyProtocol;
           proxy_type: ProxyType;
           quantity: number;
@@ -739,7 +848,8 @@ export class AdminService {
         throw new ConflictException(`ORDER_MUST_BE_PAID_BEFORE_DELIVERY:${order.status}`);
       }
 
-      if (order.fulfillment_mode === 'MANUAL') {
+      const hasManualOverrideLines = Boolean(input?.proxyLines?.trim());
+      if (order.fulfillment_mode === 'MANUAL' || (order.fulfillment_mode === 'PROXY6' && hasManualOverrideLines)) {
         const rawText = input?.proxyLines?.trim() ?? '';
         if (!rawText) {
           throw new BadRequestException('MANUAL_PROXY_LINES_REQUIRED');
@@ -1052,7 +1162,12 @@ export class AdminService {
       _count: { _all: true }
     });
 
-    const byCountry = COUNTRY_CODES.map((code) => {
+    const countrySet = new Set<string>(COUNTRY_CODES);
+    for (const r of byCountryRaw) {
+      countrySet.add(r.country.toUpperCase());
+    }
+
+    const byCountry = Array.from(countrySet).map((code) => {
       const row = byCountryRaw.find((r) => r.country === code);
       const revenueVnd = row?._sum.totalAmountVnd ?? 0;
       const costVnd = row?._sum.totalCostVnd ?? 0;
@@ -1252,6 +1367,106 @@ export class AdminService {
     });
 
     return this.publicService.getPaymentConfigStatus();
+  }
+
+  // ===== PROXY6.NET SUPPLIER INTEGRATION (STEP-UP MFA PROTECTED) =====
+  async getProxy6Settings() {
+    if (!this.proxy6) {
+      return {
+        configured: false,
+        source: 'none',
+        maskedKey: null,
+        connected: false,
+        userId: null,
+        balance: null,
+        currency: null,
+        error: 'PROXY6_SERVICE_NOT_REGISTERED'
+      };
+    }
+    return this.proxy6.getAccountStatus();
+  }
+
+  async updateProxy6ApiKey(
+    auth: AuthenticatedContext,
+    input: { apiKey: string; mfaCode?: string },
+    meta: { ipAddress?: string; userAgent?: string }
+  ) {
+    if (!auth.reauthValid) {
+      this.authService.assertInlineMfaCode(auth.user, input.mfaCode);
+    }
+    if (!this.proxy6) {
+      throw new BadRequestException('PROXY6_SERVICE_NOT_AVAILABLE');
+    }
+
+    const trimmed = input.apiKey.trim();
+    await this.publicService.getOrCreatePaymentConfig();
+
+    if (!trimmed) {
+      await this.prisma.paymentConfig.update({
+        where: { id: 'default' },
+        data: {
+          proxy6ApiKeyEncrypted: null,
+          updatedById: auth.user.id
+        }
+      });
+    } else {
+      const check = await this.proxy6.getAccountStatus(trimmed);
+      if (!check.connected) {
+        throw new BadRequestException(
+          `Không thể kết nối Proxy6 với API Key vừa nhập: ${check.error || 'Key không hợp lệ'}`
+        );
+      }
+
+      await this.prisma.paymentConfig.update({
+        where: { id: 'default' },
+        data: {
+          proxy6ApiKeyEncrypted: this.crypto.encrypt(trimmed),
+          updatedById: auth.user.id
+        }
+      });
+    }
+
+    await this.redis.invalidatePublicCatalogCache();
+    await this.audit.log({
+      actorId: auth.user.id,
+      actorRole: auth.user.role,
+      action: trimmed ? 'ADMIN_PROXY6_KEY_UPDATED' : 'ADMIN_PROXY6_KEY_CLEARED',
+      resourceType: 'PaymentConfig',
+      resourceId: 'default',
+      ipAddress: meta.ipAddress,
+      userAgent: meta.userAgent,
+      metadata: { cleared: !trimmed }
+    });
+
+    return this.proxy6.getAccountStatus();
+  }
+
+  async getProxy6Countries(versionRaw?: number) {
+    const version: 3 | 4 | 6 = versionRaw === 3 ? 3 : versionRaw === 6 ? 6 : 4;
+    if (!this.proxy6) {
+      return { version, countries: [] };
+    }
+    const countries = await this.proxy6.getAvailableCountries(version);
+    return { version, countries };
+  }
+
+  async getProxy6CountAndPrice(country: string, versionRaw?: number, periodDays = 30) {
+    const version: 3 | 4 | 6 = versionRaw === 3 ? 3 : versionRaw === 6 ? 6 : 4;
+    const upper = country.trim().toUpperCase();
+    if (!isValidCountryCode(upper) || !this.proxy6) {
+      return { country: upper, version, count: 0, priceSingle: null, currency: null };
+    }
+    const [count, quote] = await Promise.all([
+      this.proxy6.getAvailableCount(upper, version),
+      this.proxy6.getPriceQuote(1, periodDays, version).catch(() => null)
+    ]);
+    return {
+      country: upper,
+      version,
+      count,
+      priceSingle: quote?.priceSingle ?? null,
+      currency: quote?.currency ?? null
+    };
   }
 
   // ===== AUDIT & SECURITY =====

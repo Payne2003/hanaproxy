@@ -11,7 +11,7 @@ import {
   Res,
   UseGuards
 } from '@nestjs/common';
-import { Country, ProxyProtocol, ProxyType, UserRole } from '@prisma/client';
+import { ProxyProtocol, ProxyType, UserRole } from '@prisma/client';
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import { z } from 'zod';
 import {
@@ -24,9 +24,15 @@ import {
 import type { AuthenticatedContext } from '../auth/auth.service';
 import { CustomerService } from './customer.service';
 
+const iso2CountrySchema = z
+  .string()
+  .trim()
+  .transform((v) => v.toUpperCase())
+  .refine((v) => /^[A-Z]{2}$/.test(v), 'INVALID_COUNTRY');
+
 const createOrderSchema = z.object({
   productId: z.string().uuid().optional(),
-  country: z.nativeEnum(Country),
+  country: iso2CountrySchema,
   protocol: z.nativeEnum(ProxyProtocol).default(ProxyProtocol.HTTP),
   proxyType: z.nativeEnum(ProxyType).default(ProxyType.DATACENTER),
   quantity: z.number().int().min(1).max(500)
@@ -205,16 +211,14 @@ export class CustomerController {
     @Query('country') country: string | undefined,
     @Res() reply: FastifyReply
   ) {
-    const countryEnum =
-      country && Object.values(Country).includes(country.toUpperCase() as Country)
-        ? (country.toUpperCase() as Country)
-        : undefined;
+    const normalized = country?.trim().toUpperCase();
+    const countryCode = normalized && /^[A-Z]{2}$/.test(normalized) ? normalized : undefined;
 
-    const txt = await this.customerService.exportOwnedProxiesTxt(auth.user.id, countryEnum);
+    const txt = await this.customerService.exportOwnedProxiesTxt(auth.user.id, countryCode);
     reply.header('Content-Type', 'text/plain; charset=utf-8');
     reply.header(
       'Content-Disposition',
-      `attachment; filename="buyproxy-my-proxies${countryEnum ? `-${countryEnum.toLowerCase()}` : ''}.txt"`
+      `attachment; filename="buyproxy-my-proxies${countryCode ? `-${countryCode.toLowerCase()}` : ''}.txt"`
     );
     reply.header('Cache-Control', 'no-store, private');
     return reply.send(txt);
