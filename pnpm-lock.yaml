@@ -251,6 +251,31 @@ importers:
         specifier: ^2.1.8
         version: 2.1.9(@types/node@22.20.7)
 
+  apps/edge-worker:
+    dependencies:
+      '@hanaproxy/shared':
+        specifier: workspace:*
+        version: link:../../packages/shared
+      jose:
+        specifier: ^5.10.0
+        version: 5.10.0
+      zod:
+        specifier: ^3.24.2
+        version: 3.25.76
+    devDependencies:
+      '@types/node':
+        specifier: ^22.10.2
+        version: 22.20.7
+      esbuild:
+        specifier: ^0.28.2
+        version: 0.28.2
+      typescript:
+        specifier: ^5.7.2
+        version: 5.9.3
+      vitest:
+        specifier: ^2.1.8
+        version: 2.1.9(@types/node@22.20.7)
+
   apps/web:
     dependencies:
       '@hanaproxy/shared':

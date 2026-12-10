@@ -1,4 +1,53 @@
-import { isIP } from 'node:net';
+function isValidIpv4(input: string): boolean {
+  const parts = input.split('.');
+  if (parts.length !== 4) return false;
+  for (const p of parts) {
+    if (!/^\d{1,3}$/.test(p)) return false;
+    if (p.length > 1 && p.startsWith('0')) return false;
+    const n = Number(p);
+    if (n < 0 || n > 255) return false;
+  }
+  return true;
+}
+
+function isValidIpv6(input: string): boolean {
+  if (!input || input.includes(':::')) return false;
+  const doubleColonParts = input.split('::');
+  if (doubleColonParts.length > 2) return false;
+
+  const expandSide = (side: string): string[] | null => {
+    if (!side) return [];
+    const tokens = side.split(':');
+    const out: string[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (i === tokens.length - 1 && tok.includes('.')) {
+        if (!isValidIpv4(tok)) return null;
+        out.push('ffff', 'ffff');
+      } else {
+        if (!/^[0-9a-fA-F]{1,4}$/.test(tok)) return null;
+        out.push(tok);
+      }
+    }
+    return out;
+  };
+
+  if (doubleColonParts.length === 1) {
+    const groups = expandSide(doubleColonParts[0]);
+    return groups !== null && groups.length === 8;
+  }
+
+  const left = expandSide(doubleColonParts[0]);
+  const right = expandSide(doubleColonParts[1]);
+  if (!left || !right) return false;
+  return left.length + right.length < 8;
+}
+
+export function detectIpVersion(input: string): 0 | 4 | 6 {
+  if (isValidIpv4(input)) return 4;
+  if (isValidIpv6(input)) return 6;
+  return 0;
+}
 
 export interface ParsedProxyLine {
   lineNumber: number;
@@ -68,7 +117,7 @@ export function parseProxyLine(rawLine: string, lineNumber: number): ProxyLineOu
     }
 
     // Check if first segment is IPv4
-    if (isIP(parts[0]) === 4) {
+    if (detectIpVersion(parts[0]) === 4) {
       host = parts[0];
       portStr = parts[1];
       username = parts[2];
@@ -76,7 +125,7 @@ export function parseProxyLine(rawLine: string, lineNumber: number): ProxyLineOu
     } else {
       // Attempt unbracketed IPv6: trailing 3 tokens are PORT:USERNAME:PASSWORD
       const candidateHost = parts.slice(0, -3).join(':');
-      if (isIP(candidateHost) === 6) {
+      if (detectIpVersion(candidateHost) === 6) {
         host = candidateHost;
         portStr = parts[parts.length - 3];
         username = parts[parts.length - 2];
@@ -87,7 +136,7 @@ export function parseProxyLine(rawLine: string, lineNumber: number): ProxyLineOu
     }
   }
 
-  const ipVersion = isIP(host);
+  const ipVersion = detectIpVersion(host);
   if (ipVersion !== 4 && ipVersion !== 6) {
     return { ok: false, lineNumber, error: 'INVALID_IP_ADDRESS' };
   }

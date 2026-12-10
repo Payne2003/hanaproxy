@@ -17,6 +17,9 @@ build/
 .env.production.local
 .env.staging
 .env.test
+.dev.vars
+.dev.vars.*
+.wrangler/
 *.pem
 *.key
 *.p12

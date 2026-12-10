@@ -54,4 +54,4 @@ docker compose exec api node -e "console.log('Run seed via pnpm db:seed in dev o
 pnpm bootstrap:admin -- --email=admin@yourdomain.com
 ```
 
-Xem chi tiết hướng dẫn vận hành tại [docs/OPERATIONS_GUIDE.md](docs/OPERATIONS_GUIDE.md).
+Xem chi tiết hướng dẫn vận hành tại [docs/OPERATIONS_GUIDE.md](docs/OPERATIONS_GUIDE.md) và hướng dẫn triển khai **100% miễn phí trên Cloudflare + Supabase** tại [docs/CLOUDFLARE_SUPABASE_GUIDE.md](docs/CLOUDFLARE_SUPABASE_GUIDE.md).

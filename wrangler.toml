@@ -1,0 +1,32 @@
+# ============================================================================
+# BUYPROXY — CLOUDFLARE WORKERS + STATIC ASSETS + CRON TRIGGERS ($0 FREE TIER)
+# ============================================================================
+name = "buyproxy"
+main = "apps/edge-worker/dist/worker.mjs"
+compatibility_date = "2025-02-04"
+
+[build]
+command = "pnpm run build:cloudflare"
+
+# Serves all 37 Next.js static pages directly from Cloudflare Edge CDN (free!)
+# while routing `/api/*` and dynamic `/proxy/:country` requests to the Worker.
+[assets]
+directory = "./apps/web/out"
+binding = "ASSETS"
+html_handling = "auto-trailing-slash"
+
+# Automatic background maintenance every 2 minutes (replaces Redis + BullMQ 24/7):
+# - Releases unpaid 30-minute proxy reservations (PENDING_PAYMENT -> EXPIRED)
+# - Marks expired proxies as EXPIRED
+# - Retries/completes any pending deliveries, TXT imports, or CSV exports
+[triggers]
+crons = ["*/2 * * * *"]
+
+[vars]
+APP_NAME = "BuyProxy"
+APP_ENV = "production"
+COOKIE_SECURE = "true"
+SUPABASE_STORAGE_BUCKET = "hanaproxy-private"
+RESERVATION_TTL_MINUTES = "30"
+PAYMENT_QR_IMAGE = "/images/payment-qr.png"
+PAYMENT_INSTRUCTIONS = "Chuyển khoản đúng số tiền và nội dung chuyển khoản. Sau khi chuyển khoản bấm Tôi đã chuyển khoản."
